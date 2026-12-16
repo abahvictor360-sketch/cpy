@@ -4,7 +4,10 @@ Shared clipboard between your devices. Copy on one, paste on the other.
 
 Website: https://cpy-app.vercel.app · Download: https://cpy-app.vercel.app/download
 
-Phase 1 (this version): text sync between Windows and macOS desktops on the same network.
+Version 0.2: text, images and files between desktops on the same network.
+
+- Copies up to 100 MB sync automatically. Bigger items show **Send now** in Recent, or drag files onto the window (up to 64 GB).
+- Received files are saved in Downloads\\cpy, or a folder you choose under "Received files", and put on the clipboard.
 See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## How it works
@@ -43,6 +46,9 @@ $env:CPY_DATA_DIR = "$env:TEMP\cpy-b"; $env:CPY_NAME = "Test B"; .\src-tauri\tar
 
 `CPY_DATA_DIR` keeps a separate identity and peer list. `CPY_NAME` sets the device name
 on first run. `CPY_PORT` fixes the listening port (default: random).
+`CPY_RECEIVED_DIR` sets the default save folder. `CPY_NO_CLIPBOARD=1` makes an instance
+receive only, never touching the clipboard: needed when two instances share one
+machine's clipboard, or they would echo each other forever.
 
 ## Build
 

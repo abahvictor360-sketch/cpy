@@ -15,3 +15,25 @@ export async function listen(event: string, cb: () => void): Promise<() => void>
   if (inTauri) return tauriListen(event, cb);
   return () => {};
 }
+
+export type DropState = "over" | "leave" | { paths: string[] };
+
+/// Files dragged onto the window. No-op in the browser preview.
+export async function onFileDrop(cb: (e: DropState) => void): Promise<() => void> {
+  if (!inTauri) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((ev) => {
+    const p = ev.payload;
+    if (p.type === "enter" || p.type === "over") cb("over");
+    else if (p.type === "leave") cb("leave");
+    else if (p.type === "drop") cb({ paths: p.paths });
+  });
+}
+
+/// Ask the user for a folder. Returns null if cancelled (or in the browser preview).
+export async function pickFolder(current?: string): Promise<string | null> {
+  if (!inTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const r = await open({ directory: true, multiple: false, defaultPath: current, title: "Save received files in" });
+  return typeof r === "string" ? r : null;
+}

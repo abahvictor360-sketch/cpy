@@ -1,7 +1,7 @@
 //! On-disk identity and paired-device list.
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// This device's long-term Noise keypair and display name.
 #[derive(Serialize, Deserialize, Clone)]
@@ -59,5 +59,26 @@ pub fn save_peers(dir: &Path, peers: &[Peer]) {
         if let Err(e) = std::fs::write(dir.join("peers.json"), s) {
             eprintln!("cpy: could not save peers: {e}");
         }
+    }
+}
+
+/// User preferences, kept in settings.json.
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct Settings {
+    /// Folder where received images and files are saved. None = default (Downloads/cpy).
+    #[serde(default)]
+    pub received_dir: Option<PathBuf>,
+}
+
+pub fn load_settings(dir: &Path) -> Settings {
+    std::fs::read(dir.join("settings.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings(dir: &Path, s: &Settings) {
+    if let Ok(b) = serde_json::to_vec_pretty(s) {
+        let _ = std::fs::write(dir.join("settings.json"), b);
     }
 }

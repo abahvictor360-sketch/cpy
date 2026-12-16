@@ -1,17 +1,28 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
-import { invoke, listen } from "./api";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
+import { invoke, listen, onFileDrop, pickFolder } from "./api";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
 
 type Device = { id: string; name: string; online: boolean };
 type HistoryItem = {
   id: string;
   direction: "sent" | "received";
   device: string;
+  kind: "text" | "image" | "files";
   text: string;
   truncated: boolean;
   ts: number;
+  status: "done" | "transferring" | "failed" | "too_large";
+  done: number;
+  total: number;
+  on_disk: boolean;
 };
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
 type UiState = {
   name: string;
   id: string;
@@ -23,6 +34,8 @@ type UiState = {
   peers: Device[];
   nearby: Device[];
   history: HistoryItem[];
+  received_dir: string;
+  received_dir_is_default: boolean;
 };
 
 function timeAgo(ts: number): string {
@@ -49,6 +62,45 @@ export default function App() {
   const refresh = useCallback(async () => {
     setState(await invoke<UiState>("get_state"));
   }, []);
+
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    const un = onFileDrop(async (e) => {
+      if (e === "over") return setDragging(true);
+      setDragging(false);
+      if (e === "leave") return;
+      try {
+        await invoke("send_paths", { paths: e.paths });
+      } catch (err) {
+        setNotice({ kind: "err", text: String(err) });
+      }
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  const changeFolder = async () => {
+    const dir = await pickFolder(state?.received_dir);
+    if (!dir) return;
+    try {
+      await invoke("set_received_dir", { path: dir });
+      setNotice({ kind: "ok", text: "Received files will be saved there" });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  };
+
+  const resetFolder = () => invoke("set_received_dir", { path: "" }).catch(() => {});
+  const openFolder = () => invoke("open_received_dir").catch((err) => setNotice({ kind: "err", text: String(err) }));
+
+  const sendNow = async (id: string) => {
+    try {
+      await invoke("send_now", { id });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  };
 
   useEffect(() => {
     refresh();
@@ -112,7 +164,12 @@ export default function App() {
   };
 
   const copyAgain = async (id: string) => {
-    await invoke("copy_history", { id });
+    try {
+      await invoke("copy_history", { id });
+    } catch (e) {
+      setNotice({ kind: "err", text: String(e) });
+      return;
+    }
     setCopied(id);
     setTimeout(() => setCopied((c) => (c === id ? null : c)), 1400);
   };
@@ -336,46 +393,129 @@ export default function App() {
         </div>
       </section>
 
+      <section aria-labelledby="h-save">
+        <h2 id="h-save">Received files</h2>
+        <div className="group">
+          <div className="row folder-row">
+            <span className="icon-tile accent" aria-hidden>
+              <FolderIcon size={18} />
+            </span>
+            <div className="grow">
+              <div className="title">Save in</div>
+              <div className="subtitle folder-path" title={state.received_dir}>
+                {state.received_dir}
+              </div>
+              {!state.received_dir_is_default && (
+                <button type="button" className="link-btn" onClick={resetFolder}>
+                  Use the default folder
+                </button>
+              )}
+            </div>
+            <span className="actions">
+              <button type="button" className="btn" onClick={openFolder}>
+                Open
+              </button>
+              <button type="button" className="btn primary" onClick={changeFolder}>
+                Change
+              </button>
+            </span>
+          </div>
+        </div>
+      </section>
+
       <section aria-labelledby="h-recent">
         <h2 id="h-recent">Recent</h2>
         <div className="group">
           {state.history.length === 0 ? (
             <p className="row empty">
               <ClipboardIcon size={16} />
-              Text you copy on paired devices appears here.
+              Text, images and files you copy appear here.
             </p>
           ) : (
             <ul>
-              {state.history.map((h) => (
-                <li key={h.id}>
-                  <button type="button" className="row history" onClick={() => copyAgain(h.id)}>
-                    <span className="meta">
-                      <span className={`dir ${h.direction}`}>
-                        {h.direction === "sent" ? <ArrowUpIcon /> : <ArrowDownIcon />}
-                        {h.direction === "sent" ? "Sent" : `From ${h.device}`}
+              {state.history.map((h) => {
+                const busyItem = h.status === "transferring";
+                const pct = h.total > 0 ? Math.min(100, Math.round((h.done / h.total) * 100)) : 0;
+                const canCopy = h.status === "done";
+                return (
+                  <li key={h.id} className="hist">
+                    <button
+                      type="button"
+                      className="row history"
+                      onClick={() => canCopy && copyAgain(h.id)}
+                      aria-disabled={!canCopy}
+                    >
+                      <span className="meta">
+                        <span className={`dir ${h.direction}`}>
+                          {h.direction === "sent" ? <ArrowUpIcon /> : <ArrowDownIcon />}
+                          {h.direction === "sent" ? "Sent" : `From ${h.device}`}
+                        </span>
+                        <span className={copied === h.id ? "copied" : ""}>
+                          {copied === h.id ? (
+                            <>
+                              <CheckIcon /> Copied
+                            </>
+                          ) : (
+                            timeAgo(h.ts)
+                          )}
+                        </span>
                       </span>
-                      <span className={copied === h.id ? "copied" : ""}>
-                        {copied === h.id ? (
-                          <>
-                            <CheckIcon /> Copied
-                          </>
-                        ) : (
-                          timeAgo(h.ts)
-                        )}
-                      </span>
-                    </span>
-                    <span className="text">
-                      {h.text}
-                      {h.truncated ? "…" : ""}
-                    </span>
-                    <span className="sr-only">Copy again</span>
-                  </button>
-                </li>
-              ))}
+                      {h.kind === "text" ? (
+                        <span className="text">
+                          {h.text}
+                          {h.truncated ? "…" : ""}
+                        </span>
+                      ) : (
+                        <span className="file-line">
+                          <span className="kind-ic" aria-hidden>
+                            {h.kind === "image" ? <ImageIcon /> : <FileIcon />}
+                          </span>
+                          <span className="file-name">{h.text}</span>
+                          <span className="file-size">{busyItem ? `${formatBytes(h.done)} of ${formatBytes(h.total)}` : formatBytes(h.total)}</span>
+                        </span>
+                      )}
+                      {busyItem && (
+                        <span className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Transfer progress">
+                          <span style={{ transform: `scaleX(${pct / 100})` }} />
+                        </span>
+                      )}
+                      {h.status === "failed" && <span className="item-error">Transfer failed</span>}
+                      {h.status === "too_large" && h.direction === "sent" && (
+                        <span className="item-note">Over 100 MB, so it was not sent automatically.</span>
+                      )}
+                      {canCopy && <span className="sr-only">Copy again</span>}
+                    </button>
+                    {h.direction === "sent" && (h.status === "too_large" || (h.status === "failed" && h.kind !== "text")) && (
+                      <button type="button" className="btn primary send-now" onClick={() => sendNow(h.id)}>
+                        {h.status === "failed" ? "Retry" : "Send now"}
+                      </button>
+                    )}
+                    {h.on_disk && h.status === "done" && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Show in folder"
+                        title="Show in folder"
+                        onClick={() => invoke("reveal", { id: h.id }).catch((e) => setNotice({ kind: "err", text: String(e) }))}
+                      >
+                        <FolderIcon />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
       </section>
+      {dragging && (
+        <div className="drop-overlay" aria-live="polite">
+          <div>
+            <strong>Drop to send</strong>
+            <span>Files of any size go to your paired devices.</span>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

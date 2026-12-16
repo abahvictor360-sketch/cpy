@@ -7,7 +7,7 @@
 //!
 //! After the handshake, messages are JSON, length-prefixed, and split into Noise frames.
 
-use crate::state::{AppState, HistoryItem};
+use crate::state::AppState;
 use crate::store::Peer;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ const MODE_NORMAL: u8 = 1;
 const MODE_PAIR: u8 = 2;
 
 const NOISE_MAX: usize = 65535;
-const MAX_PLAIN_CHUNK: usize = 65000;
+pub const MAX_PLAIN_CHUNK: usize = 65000;
 const MAX_MSG: usize = 32 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -38,7 +38,28 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Msg {
     Hello { name: String },
-    Clip { id: String, kind: String, text: String, ts: u64 },
+    /// A clipboard item. For "image" and "files", `items` lists the byte streams that follow,
+    /// in order, after the receiver answers with `Reply { ok: true }`.
+    Clip {
+        id: String,
+        kind: String,
+        #[serde(default)]
+        text: String,
+        ts: u64,
+        #[serde(default)]
+        items: Vec<Item>,
+        /// Sent by hand (Send now, or files dropped on the window): the larger limit applies.
+        #[serde(default)]
+        manual: bool,
+    },
+    /// Accept or refuse an incoming item, then confirm it arrived.
+    Reply { id: String, ok: bool, #[serde(default)] reason: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Item {
+    pub name: String,
+    pub size: u64,
 }
 
 // ---------- framing ----------
@@ -77,6 +98,30 @@ impl Secure {
         }
         self.stream.flush().await?;
         Ok(())
+    }
+
+    /// Send raw bytes (part of a file). Split into Noise frames.
+    pub async fn send_raw(&mut self, data: &[u8]) -> Result<()> {
+        let mut buf = vec![0u8; NOISE_MAX];
+        for chunk in data.chunks(MAX_PLAIN_CHUNK) {
+            let n = self.t.write_message(chunk, &mut buf)?;
+            write_frame(&mut self.stream, &buf[..n]).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn flush(&mut self) -> Result<()> {
+        self.stream.flush().await?;
+        Ok(())
+    }
+
+    /// Receive one raw frame (at most `MAX_PLAIN_CHUNK` bytes).
+    pub async fn recv_raw(&mut self) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; NOISE_MAX];
+        let frame = timeout(IDLE_TIMEOUT, read_frame(&mut self.stream)).await??;
+        let n = self.t.read_message(&frame, &mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
     }
 
     pub async fn recv(&mut self) -> Result<Msg> {
@@ -249,7 +294,7 @@ async fn handle_normal(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
 
     loop {
         match timeout(IDLE_TIMEOUT, sec.recv()).await {
-            Ok(Ok(msg)) => handle_msg(&state, &peer, msg),
+            Ok(Ok(msg)) => crate::transfer::receive(&state, &peer, &mut sec, msg).await?,
             _ => return Ok(()),
         }
     }
@@ -287,18 +332,4 @@ async fn handle_pair(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
     sec.send(&Msg::Hello { name: state.identity.name.clone() }).await?;
     state.set_pair_result(Some(format!("Paired with {name}")));
     Ok(())
-}
-
-fn handle_msg(state: &Arc<AppState>, peer: &Peer, msg: Msg) {
-    match msg {
-        Msg::Clip { id, kind, text, ts } if kind == "text" => {
-            if state.is_paused() || text.is_empty() {
-                return;
-            }
-            state.write_clipboard(text.clone());
-            state.push_history(HistoryItem::new(id, "received", &peer.name, &text, ts), &text);
-        }
-        Msg::Clip { kind, .. } => eprintln!("cpy: ignoring unsupported clip kind {kind}"),
-        Msg::Hello { .. } => {}
-    }
 }

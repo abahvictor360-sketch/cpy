@@ -13,10 +13,14 @@ const s = {
     { id: "b", name: "Office PC", online: false },
   ],
   nearby: [{ id: "c", name: "LAPTOP-7Q2K", online: true }],
-  history: [
-    { id: "h1", direction: "received", device: "Victor's MacBook Air", text: "https://github.com/abahvictor360-sketch/cpy", truncated: false, ts: now - 20_000 },
-    { id: "h2", direction: "sent", device: "this device", text: "Meeting moved to 3:30 pm. Bring the printed proofs and the new logo files.", truncated: false, ts: now - 600_000 },
-    { id: "h3", direction: "received", device: "Office PC", text: "npm run tauri dev", truncated: false, ts: now - 7_200_000 },
+  received_dir: "C:\\Users\\Victor\\Downloads\\cpy",
+    received_dir_is_default: true,
+    history: [
+    { id: "h0", direction: "received", device: "Victor's MacBook Air", kind: "files", text: "launch-teaser.mp4", truncated: false, ts: now - 5_000, status: "transferring", done: 31_000_000, total: 48_200_000, on_disk: false },
+    { id: "h4", direction: "sent", device: "this device", kind: "image", text: "Image 1920 × 1080", truncated: false, ts: now - 60_000, status: "done", done: 1_400_000, total: 1_400_000, on_disk: false },
+    { id: "h1", direction: "received", device: "Victor's MacBook Air", kind: "text", text: "https://github.com/abahvictor360-sketch/cpy", truncated: false, ts: now - 120_000, status: "done", done: 0, total: 0, on_disk: false },
+    { id: "h5", direction: "received", device: "Office PC", kind: "files", text: "3 files: brief.pdf, logo.svg, mockup.png", truncated: false, ts: now - 900_000, status: "done", done: 8_300_000, total: 8_300_000, on_disk: true },
+    { id: "h6", direction: "sent", device: "this device", kind: "files", text: "raw-footage.mov", truncated: false, ts: now - 3_000_000, status: "too_large", done: 0, total: 412_000_000, on_disk: false },
   ],
 };
 

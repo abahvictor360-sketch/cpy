@@ -25,21 +25,73 @@ pub struct Discovered {
     pub fullname: String,
 }
 
+/// What a history entry holds, for "copy again" and "show in folder".
+#[derive(Clone)]
+pub enum Content {
+    Text(String),
+    Image(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
+/// What to put on the local clipboard (without sending it back out).
+pub enum ClipWrite {
+    Text(String),
+    Image(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
 #[derive(Clone, Serialize)]
 pub struct HistoryItem {
     pub id: String,
     pub direction: String,
     pub device: String,
+    /// "text" | "image" | "files"
+    pub kind: String,
+    /// Text preview, or a label such as "2 files: a.mp4, b.png".
     pub text: String,
     pub truncated: bool,
     pub ts: u64,
+    /// "done" | "transferring" | "failed" | "too_large"
+    pub status: String,
+    pub done: u64,
+    pub total: u64,
+    /// True when the item lives on disk and can be shown in a folder.
+    pub on_disk: bool,
 }
 
 impl HistoryItem {
     pub fn new(id: String, direction: &str, device: &str, text: &str, ts: u64) -> Self {
         let truncated = text.chars().count() > PREVIEW_LIMIT;
         let text = if truncated { text.chars().take(PREVIEW_LIMIT).collect() } else { text.to_string() };
-        Self { id, direction: direction.into(), device: device.into(), text, truncated, ts }
+        Self {
+            id,
+            direction: direction.into(),
+            device: device.into(),
+            kind: "text".into(),
+            text,
+            truncated,
+            ts,
+            status: "done".into(),
+            done: 0,
+            total: 0,
+            on_disk: false,
+        }
+    }
+
+    pub fn transfer(id: String, direction: &str, device: &str, kind: &str, label: String, total: u64, ts: u64) -> Self {
+        Self {
+            id,
+            direction: direction.into(),
+            device: device.into(),
+            kind: kind.into(),
+            text: label,
+            truncated: false,
+            ts,
+            status: "transferring".into(),
+            done: 0,
+            total,
+            on_disk: false,
+        }
     }
 }
 
@@ -58,10 +110,13 @@ pub struct AppState {
     pairing: Mutex<Option<PairingCode>>,
     pair_result: Mutex<Option<String>>,
     history: Mutex<Vec<HistoryItem>>,
-    /// Full text of history items, for "copy again".
-    history_full: Mutex<HashMap<String, String>>,
+    /// Full content of history items, for "copy again".
+    history_full: Mutex<HashMap<String, Content>>,
     paused: AtomicBool,
-    clip_tx: Sender<String>,
+    clip_tx: Sender<ClipWrite>,
+    /// Where received images and files are saved (user setting, or the default).
+    received_dir: Mutex<PathBuf>,
+    default_received_dir: PathBuf,
 }
 
 pub fn now_ms() -> u64 {
@@ -73,7 +128,13 @@ pub fn new_id() -> String {
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, identity: Identity, app: AppHandle, clip_tx: Sender<String>) -> Self {
+    pub fn new(
+        data_dir: PathBuf,
+        received_dir: PathBuf,
+        identity: Identity,
+        app: AppHandle,
+        clip_tx: Sender<ClipWrite>,
+    ) -> Self {
         let peers = store::load_peers(&data_dir);
         Self {
             data_dir,
@@ -88,6 +149,34 @@ impl AppState {
             history_full: Mutex::new(HashMap::new()),
             paused: AtomicBool::new(false),
             clip_tx,
+            received_dir: Mutex::new(received_dir.clone()),
+            default_received_dir: received_dir,
+        }
+    }
+
+    pub fn received_dir(&self) -> PathBuf {
+        self.received_dir.lock().unwrap().clone()
+    }
+
+    pub fn is_default_received_dir(&self) -> bool {
+        *self.received_dir.lock().unwrap() == self.default_received_dir
+    }
+
+    /// Change where received files go. None restores the default.
+    pub fn set_received_dir(&self, dir: Option<PathBuf>) {
+        let mut settings = store::load_settings(&self.data_dir);
+        settings.received_dir = dir.clone();
+        store::save_settings(&self.data_dir, &settings);
+        *self.received_dir.lock().unwrap() = dir.unwrap_or_else(|| self.default_received_dir.clone());
+        self.notify();
+    }
+
+    /// Apply the saved folder at startup, if it still exists.
+    pub fn load_received_dir(&self) {
+        if let Some(d) = store::load_settings(&self.data_dir).received_dir {
+            if d.is_dir() {
+                *self.received_dir.lock().unwrap() = d;
+            }
         }
     }
 
@@ -227,38 +316,70 @@ impl AppState {
         self.notify();
     }
 
-    /// Put text on the local clipboard without sending it back out.
-    pub fn write_clipboard(&self, text: String) {
-        let _ = self.clip_tx.send(text);
+    /// Put content on the local clipboard without sending it back out.
+    pub fn write_clipboard(&self, w: ClipWrite) {
+        let _ = self.clip_tx.send(w);
     }
 
-    /// Add to history. `full` is kept when the preview was cut short.
-    pub fn push_history(&self, item: HistoryItem, full: &str) {
+    /// Add to history. `content` is kept for "copy again".
+    pub fn push_history(&self, item: HistoryItem, content: Option<Content>) {
         {
             let mut h = self.history.lock().unwrap();
-            let mut full_map = self.history_full.lock().unwrap();
-            if item.truncated {
-                full_map.insert(item.id.clone(), full.to_string());
+            let mut full = self.history_full.lock().unwrap();
+            if let Some(c) = content {
+                full.insert(item.id.clone(), c);
             }
             h.insert(0, item);
             while h.len() > HISTORY_LIMIT {
                 if let Some(old) = h.pop() {
-                    full_map.remove(&old.id);
+                    // Sent images are temp copies in the data dir: remove them with their entry.
+                    if let Some(Content::Image(p)) = full.remove(&old.id) {
+                        if p.starts_with(&self.data_dir) {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
                 }
             }
         }
         self.notify();
     }
 
+    /// Change a history entry in place. Returns false if it is gone.
+    pub fn update_history(&self, id: &str, f: impl FnOnce(&mut HistoryItem)) -> bool {
+        let found = {
+            let mut h = self.history.lock().unwrap();
+            match h.iter_mut().find(|x| x.id == id) {
+                Some(item) => {
+                    f(item);
+                    true
+                }
+                None => false,
+            }
+        };
+        if found {
+            self.notify();
+        }
+        found
+    }
+
+    pub fn set_content(&self, id: &str, c: Content) {
+        self.history_full.lock().unwrap().insert(id.to_string(), c);
+    }
+
     pub fn history(&self) -> Vec<HistoryItem> {
         self.history.lock().unwrap().clone()
     }
 
-    pub fn history_text(&self, id: &str) -> Option<String> {
-        if let Some(t) = self.history_full.lock().unwrap().get(id) {
-            return Some(t.clone());
+    pub fn history_content(&self, id: &str) -> Option<Content> {
+        if let Some(c) = self.history_full.lock().unwrap().get(id) {
+            return Some(c.clone());
         }
-        self.history.lock().unwrap().iter().find(|h| h.id == id).map(|h| h.text.clone())
+        self.history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|h| h.id == id && h.kind == "text")
+            .map(|h| Content::Text(h.text.clone()))
     }
 }
 

@@ -50,7 +50,7 @@ clipboard watcher ─► core ─► transport ─────► core ─► cl
 
 ## Receiving video on desktop
 
-Save the file to `~/cpy/received/`. Put it on the clipboard as a file (Windows `CF_HDROP`, macOS file URL). Then Ctrl+V / Cmd+V in Explorer, Finder, chat apps or editors pastes the video.
+Save the file to Downloads/cpy, or the folder the user picked in settings. Put it on the clipboard as a file (Windows `CF_HDROP`, macOS file URL). Then Ctrl+V / Cmd+V in Explorer, Finder, chat apps or editors pastes the video.
 
 ## App UI
 
@@ -61,7 +61,7 @@ Save the file to `~/cpy/received/`. Put it on the clipboard as a file (Windows `
 ## Build phases
 
 1. **Core + desktop text on LAN.** Tauri app on Windows and Mac, mDNS, QR pairing, encrypted text sync.
-2. **Images and files on desktop.** PNG clipboard, file lists, chunked transfer, progress, `received/` folder.
+2. **Images and files on desktop.** PNG clipboard, file lists, chunked transfer, progress, chosen save folder. Auto-sync up to 100 MB; bigger items sent by hand (Send now, drag onto window) up to 64 GB. Done in v0.2.0.
 3. **Relay.** WebSocket server, deploy on VPS, automatic fallback, offline hold.
 4. **Android.** Share target, quick tile, notifications, receive to clipboard or gallery.
 5. **iOS.** Share extension, Shortcut action, notifications, receive in foreground.
@@ -74,3 +74,4 @@ Each phase ends with a working build tested on two real devices.
 - Relay host: Hostinger VPS or another server? Needs a domain for TLS.
 - iOS needs an Apple Developer account ($99/year) to install on a real phone. Mac signing needs it too.
 - App store release or sideload / direct download only?
+- Remote control of a paired device (screen view plus mouse and keyboard): possible as a later phase. Needs a consent prompt on the controlled device every session, a visible banner and a stop button. Not planned yet.
