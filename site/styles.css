@@ -186,6 +186,11 @@ footer nav { display: flex; gap: 20px; }
 .dl-hero { padding: 80px 0 32px; text-align: center; }
 .dl-hero h1 { max-width: none; }
 .dl-primary { margin-top: 30px; }
+.qr-card { display: inline-flex; align-items: center; gap: 16px; margin-top: 28px; padding: 14px 18px 14px 14px; text-align: left; background: var(--glass-strong); border: 1px solid #fff; border-radius: 18px; box-shadow: 0 10px 30px -14px rgb(13 110 101 / 0.35); }
+.qr-code { width: 104px; height: 104px; padding: 8px; background: #fff; border-radius: 12px; flex: none; }
+.qr-code svg { display: block; width: 100%; height: 100%; }
+.qr-card strong { display: block; font-size: 15px; }
+.qr-card p { margin: 4px 0 0; max-width: 26ch; font-size: 14px; color: var(--ink-2); }
 .dl-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; padding-bottom: 40px; }
 @media (max-width: 760px) { .dl-grid { grid-template-columns: 1fr; } }
 .dl { display: flex; flex-direction: column; gap: 14px; padding: 26px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
