@@ -37,3 +37,54 @@ export async function pickFolder(current?: string): Promise<string | null> {
   const r = await open({ directory: true, multiple: false, defaultPath: current, title: "Save received files in" });
   return typeof r === "string" ? r : null;
 }
+
+/// Events from the phone's native side ("focus", "shared"). No-op elsewhere.
+export async function onNativeEvent(event: string, cb: (payload: Record<string, unknown>) => void): Promise<() => void> {
+  if (!inTauri) return () => {};
+  const { addPluginListener } = await import("@tauri-apps/api/core");
+  const l = await addPluginListener("cpy", event, (p: Record<string, unknown>) => cb(p ?? {}));
+  return () => {
+    l.unregister();
+  };
+}
+
+/// Phone: scan a QR code with the camera. Returns its text, or null if cancelled.
+export async function scanQr(): Promise<string | null> {
+  if (!inTauri) return null;
+  const bs = await import("@tauri-apps/plugin-barcode-scanner");
+  let perm = await bs.checkPermissions();
+  if (perm !== "granted") perm = await bs.requestPermissions();
+  if (perm !== "granted") throw new Error("cpy needs the camera to scan the code. Allow it in Settings, or enter the code by hand.");
+  const r = await bs.scan({ windowed: false, formats: [bs.Format.QRCode] });
+  return r?.content ?? null;
+}
+
+export type UpdateInfo = { version: string; install: (onProgress: (pct: number) => void) => Promise<void> };
+
+/// Desktop: look for a newer release on GitHub. Null if none, offline, or in the preview.
+export async function checkUpdate(): Promise<UpdateInfo | null> {
+  if (!inTauri) return null;
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const u = await check();
+    if (!u) return null;
+    return {
+      version: u.version,
+      install: async (onProgress) => {
+        let total = 0;
+        let got = 0;
+        await u.downloadAndInstall((ev) => {
+          if (ev.event === "Started") total = ev.data.contentLength ?? 0;
+          if (ev.event === "Progress") {
+            got += ev.data.chunkLength;
+            if (total) onProgress(Math.round((got / total) * 100));
+          }
+        });
+        const { relaunch } = await import("@tauri-apps/plugin-process");
+        await relaunch();
+      },
+    };
+  } catch {
+    return null;
+  }
+}

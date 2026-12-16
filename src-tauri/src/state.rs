@@ -1,7 +1,7 @@
 //! Shared app state, used by the network server, clipboard watcher and UI commands.
 
 use crate::store::{self, Identity, Peer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ pub struct Discovered {
 }
 
 /// What a history entry holds, for "copy again" and "show in folder".
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Content {
     Text(String),
     Image(PathBuf),
@@ -40,7 +40,7 @@ pub enum ClipWrite {
     Files(Vec<PathBuf>),
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub id: String,
     pub direction: String,
@@ -362,6 +362,7 @@ impl AppState {
                 }
             }
         }
+        self.save_history();
         self.notify();
     }
 
@@ -371,20 +372,81 @@ impl AppState {
             let mut h = self.history.lock().unwrap();
             match h.iter_mut().find(|x| x.id == id) {
                 Some(item) => {
+                    let before = item.status.clone();
                     f(item);
-                    true
+                    Some(before != item.status)
                 }
-                None => false,
+                None => None,
             }
         };
-        if found {
+        if let Some(status_changed) = found {
+            // Progress ticks are not saved; finished states are.
+            if status_changed {
+                self.save_history();
+            }
             self.notify();
         }
-        found
+        found.is_some()
     }
 
     pub fn set_content(&self, id: &str, c: Content) {
         self.history_full.lock().unwrap().insert(id.to_string(), c);
+        self.save_history();
+    }
+
+    /// Keep Recent across restarts (history.json in the app data folder).
+    pub fn save_history(&self) {
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            items: &'a [HistoryItem],
+            content: &'a HashMap<String, Content>,
+        }
+        let h = self.history.lock().unwrap();
+        let full = self.history_full.lock().unwrap();
+        if let Ok(json) = serde_json::to_vec(&Saved { items: &h, content: &full }) {
+            let tmp = self.data_dir.join("history.json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, self.data_dir.join("history.json"));
+            }
+        }
+    }
+
+    pub fn load_history(&self) {
+        #[derive(Deserialize)]
+        struct Saved {
+            items: Vec<HistoryItem>,
+            content: HashMap<String, Content>,
+        }
+        let Ok(bytes) = std::fs::read(self.data_dir.join("history.json")) else { return };
+        let Ok(mut saved) = serde_json::from_slice::<Saved>(&bytes) else { return };
+        for item in &mut saved.items {
+            // Transfers cut off by quitting did not finish.
+            if item.status == "transferring" {
+                item.status = "failed".into();
+            }
+        }
+        saved.items.truncate(HISTORY_LIMIT);
+        saved.content.retain(|id, _| saved.items.iter().any(|i| &i.id == id));
+        *self.history.lock().unwrap() = saved.items;
+        *self.history_full.lock().unwrap() = saved.content;
+    }
+
+    /// Forget Recent (sent-image copies in the data folder are deleted too).
+    pub fn clear_history(&self) {
+        {
+            let mut h = self.history.lock().unwrap();
+            let mut full = self.history_full.lock().unwrap();
+            for (_, c) in full.drain() {
+                if let Content::Image(p) = c {
+                    if p.starts_with(&self.data_dir) {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+            h.clear();
+        }
+        self.save_history();
+        self.notify();
     }
 
     pub fn history(&self) -> Vec<HistoryItem> {

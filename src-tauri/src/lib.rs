@@ -1,5 +1,10 @@
+#[cfg(desktop)]
 mod clip;
+#[cfg(desktop)]
+mod desktop;
 mod discovery;
+#[cfg(mobile)]
+mod mobile;
 mod net;
 mod relay;
 mod state;
@@ -39,6 +44,10 @@ struct UiState {
     relay_url: String,
     /// "off" | "connecting" | "connected" | "unreachable"
     relay_status: String,
+    /// "desktop" | "android" | "ios"
+    platform: &'static str,
+    /// Desktop: open at login.
+    autostart: bool,
 }
 
 #[tauri::command]
@@ -50,6 +59,17 @@ fn get_state(state: St) -> UiState {
         received_dir: state.received_dir().display().to_string(),
         relay_url: store::load_settings(&state.data_dir).relay_url.unwrap_or_default(),
         relay_status: state.relay_status(),
+        #[cfg(desktop)]
+        autostart: desktop::autostart_enabled(&state.app),
+        #[cfg(mobile)]
+        autostart: false,
+        platform: if cfg!(target_os = "android") {
+            "android"
+        } else if cfg!(target_os = "ios") {
+            "ios"
+        } else {
+            "desktop"
+        },
         received_dir_is_default: state.is_default_received_dir(),
         name: state.identity.name.clone(),
         id: state.identity.public_key.clone(),
@@ -201,17 +221,120 @@ fn reveal(state: St, id: String) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Desktop: open at login (in the tray).
+#[tauri::command]
+fn set_autostart(state: St, on: bool) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        desktop::set_autostart(&state.app, on)?;
+        state.notify();
+        return Ok(());
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (state, on);
+        Err("Not available on phones".into())
+    }
+}
+
+#[tauri::command]
+fn clear_history(state: St) {
+    state.clear_history();
+}
+
+/// Phone: read the clipboard and send it if new (called when cpy comes to the front).
+/// `tile`: opened from the quick tile, so report and step back to the previous app.
+#[tauri::command]
+async fn check_clipboard(state: St<'_>, force: bool, tile: bool) -> Result<String, String> {
+    #[cfg(mobile)]
+    {
+        let st = state.inner().clone();
+        let r = tauri::async_runtime::spawn_blocking(move || {
+            let r = mobile::check_clipboard(&st, force || tile);
+            if tile {
+                let msg = match r.as_deref() {
+                    Ok("sent") | Ok("same") => "Clipboard sent".to_string(),
+                    Ok("no_peers") => "Pair a device first".to_string(),
+                    Ok("paused") => "Sync is paused".to_string(),
+                    Ok(_) => "Nothing to send".to_string(),
+                    Err(e) => format!("Could not send: {e}"),
+                };
+                mobile::toast(&st, &msg);
+                mobile::move_to_back(&st);
+            }
+            r
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return r;
+    }
+    #[cfg(desktop)]
+    {
+        let _ = (state, force, tile);
+        Ok("empty".into())
+    }
+}
+
+/// Phone: send what another app shared to cpy, or hand back a scanned pairing QR.
+#[tauri::command]
+async fn take_shared(state: St<'_>) -> Result<serde_json::Value, String> {
+    #[cfg(mobile)]
+    {
+        let st = state.inner().clone();
+        let r = tauri::async_runtime::spawn_blocking(move || mobile::take_shared(&st))
+            .await
+            .map_err(|e| e.to_string())??;
+        return serde_json::to_value(r).map_err(|e| e.to_string());
+    }
+    #[cfg(desktop)]
+    {
+        let _ = state;
+        Ok(serde_json::json!({ "sent": 0 }))
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default();
+    // One cpy per computer: a second launch shows the running one. Test instances with
+    // their own CPY_DATA_DIR are allowed to run side by side.
+    #[cfg(desktop)]
+    let builder = if std::env::var_os("CPY_DATA_DIR").is_none() {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| desktop::show_window(app)))
+    } else {
+        builder
+    };
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        Some(vec![desktop::HIDDEN_ARG]),
+    ));
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(mobile::init()).plugin(tauri_plugin_barcode_scanner::init());
+    builder
         .setup(|app| {
             let data_dir = match std::env::var("CPY_DATA_DIR") {
                 Ok(d) => PathBuf::from(d),
                 Err(_) => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&data_dir)?;
+            #[cfg(mobile)]
+            if std::env::var_os("CPY_NAME").is_none() {
+                if let Some(n) = mobile::device_name(app.handle()) {
+                    std::env::set_var("CPY_NAME", n);
+                }
+            }
             let identity = store::load_or_create_identity(&data_dir)?;
+            // Phones: received items land in the app cache first; the native side then
+            // saves them to Pictures/cpy or Download/cpy.
+            #[cfg(mobile)]
+            let received_dir = app.path().app_cache_dir()?.join("received");
+            #[cfg(desktop)]
             let received_dir = match std::env::var("CPY_RECEIVED_DIR") {
                 Ok(d) => PathBuf::from(d),
                 Err(_) => app
@@ -224,6 +347,7 @@ pub fn run() {
             let state =
                 Arc::new(AppState::new(data_dir, received_dir, identity, app.handle().clone(), clip_tx));
             state.load_received_dir();
+            state.load_history();
             app.manage(state.clone());
 
             let port = tauri::async_runtime::block_on(net::run_server(state.clone()))?;
@@ -235,7 +359,16 @@ pub fn run() {
                 .or_else(|| store::load_settings(&state.data_dir).relay_url)
                 .unwrap_or_default();
             relay::start(state.clone(), relay_url);
-            clip::spawn_watcher(state, clip_rx);
+            #[cfg(desktop)]
+            {
+                desktop::setup(app.handle(), state.clone())?;
+                clip::spawn_watcher(state, clip_rx);
+            }
+            #[cfg(mobile)]
+            {
+                mobile::spawn_writer(state, clip_rx);
+                mobile::start_service(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -251,7 +384,11 @@ pub fn run() {
             send_paths,
             set_received_dir,
             open_received_dir,
-            set_relay_url
+            set_relay_url,
+            check_clipboard,
+            take_shared,
+            set_autostart,
+            clear_history
         ])
         .run(tauri::generate_context!())
         .expect("error while running cpy");

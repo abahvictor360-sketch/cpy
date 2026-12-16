@@ -85,3 +85,12 @@ export const CloudIcon = ({ size = 18 }: P) => (
     <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5z" />
   </svg>
 );
+
+export const QrIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <rect x="3" y="3" width="7" height="7" rx="1" />
+    <rect x="14" y="3" width="7" height="7" rx="1" />
+    <rect x="3" y="14" width="7" height="7" rx="1" />
+    <path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4h-4" />
+  </svg>
+);

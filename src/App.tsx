@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
-import { invoke, listen, onFileDrop, pickFolder } from "./api";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, CloudIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
+import { checkUpdate, invoke, listen, onFileDrop, onNativeEvent, pickFolder, scanQr, type UpdateInfo } from "./api";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, CloudIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, QrIcon, RadarIcon } from "./icons";
 
 type Device = { id: string; name: string; online: boolean };
 type HistoryItem = {
@@ -38,6 +38,8 @@ type UiState = {
   received_dir_is_default: boolean;
   relay_url: string;
   relay_status: "off" | "connecting" | "connected" | "unreachable";
+  platform: "desktop" | "android" | "ios";
+  autostart: boolean;
 };
 
 function timeAgo(ts: number): string {
@@ -104,6 +106,114 @@ export default function App() {
       setRelayDraft(null);
     } catch (err) {
       setRelayError(String(err));
+    }
+  };
+
+  // ---------- phone ----------
+  const isPhone = state?.platform === "android" || state?.platform === "ios";
+
+  const sendClipboard = async (force: boolean, tile = false) => {
+    try {
+      const r = await invoke<string>("check_clipboard", { force, tile });
+      if (force && !tile) {
+        const text: Record<string, string> = {
+          sent: "Clipboard sent",
+          same: "Clipboard sent",
+          empty: "The clipboard is empty",
+          no_peers: "Pair a device first",
+          paused: "Sync is paused",
+          no_focus: "Try again in a moment",
+        };
+        setNotice({ kind: r === "sent" || r === "same" ? "ok" : "err", text: text[r] ?? r });
+      }
+    } catch (err) {
+      if (force) setNotice({ kind: "err", text: String(err) });
+    }
+  };
+
+  const pairFromQr = async (id: string, code: string, name?: string) => {
+    setNotice({ kind: "ok", text: `Pairing with ${name ?? "the other device"}…` });
+    // The device may not be visible yet right after the camera opened cpy: retry briefly.
+    for (let i = 0; i < 10; i++) {
+      try {
+        const n = await invoke<string>("pair_with", { id, code });
+        setNotice({ kind: "ok", text: `Paired with ${n}` });
+        refresh();
+        return;
+      } catch (err) {
+        const msg = String(err);
+        if (!msg.includes("no longer visible") || i === 9) {
+          setNotice({ kind: "err", text: msg });
+          return;
+        }
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    }
+  };
+
+  const scanToPair = async () => {
+    try {
+      const text = await scanQr();
+      if (!text) return;
+      if (!text.startsWith("cpy://pair?")) {
+        setNotice({ kind: "err", text: "That is not a cpy pairing code. Open cpy on the other device and press Show code." });
+        return;
+      }
+      const q = new URLSearchParams(text.slice("cpy://pair?".length));
+      const id = q.get("id");
+      const code = q.get("code");
+      if (!id || !code) {
+        setNotice({ kind: "err", text: "That code is incomplete. Press Show code again on the other device." });
+        return;
+      }
+      await pairFromQr(id, code, q.get("name") ?? undefined);
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err).replace(/^Error: /, "") });
+    }
+  };
+
+  const takeShared = async () => {
+    try {
+      const r = await invoke<{ sent: number; pair_id?: string; pair_code?: string; pair_name?: string }>("take_shared");
+      if (r.pair_id && r.pair_code) return pairFromQr(r.pair_id, r.pair_code, r.pair_name);
+      if (r.sent > 0) setNotice({ kind: "ok", text: r.sent === 1 ? "Sending to your devices" : `Sending ${r.sent} items to your devices` });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  };
+
+  useEffect(() => {
+    if (!isPhone) return;
+    const a = onNativeEvent("focus", (p) => sendClipboard(false, !!p.tile));
+    const b = onNativeEvent("shared", () => takeShared());
+    // Listen first, then pick up anything shared before the UI loaded.
+    Promise.all([a, b]).then(() => takeShared());
+    return () => {
+      a.then((f) => f());
+      b.then((f) => f());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPhone]);
+
+  // ---------- updates (desktop) ----------
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [updating, setUpdating] = useState<number | null>(null);
+  useEffect(() => {
+    if (!state || isPhone) return;
+    const run = () => checkUpdate().then((u) => u && setUpdate(u));
+    run();
+    const t = setInterval(run, 6 * 60 * 60 * 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state?.platform]);
+  const installUpdate = async () => {
+    if (!update) return;
+    setUpdating(0);
+    try {
+      await update.install((p) => setUpdating(p));
+    } catch (err) {
+      setUpdating(null);
+      setNotice({ kind: "err", text: `Update failed: ${String(err)}` });
     }
   };
 
@@ -230,6 +340,24 @@ export default function App() {
         </label>
       </header>
 
+      {update && (
+        <div className="notice ok update-bar" role="status">
+          <span>{updating === null ? `cpy ${update.version} is ready.` : `Updating… ${updating}%`}</span>
+          {updating === null && (
+            <button type="button" className="btn primary" onClick={installUpdate}>
+              Update and restart
+            </button>
+          )}
+        </div>
+      )}
+
+      {isPhone && (
+        <button type="button" className="btn primary send-clip" onClick={() => sendClipboard(true)} disabled={state.peers.length === 0}>
+          <ClipboardIcon size={18} />
+          Send clipboard
+        </button>
+      )}
+
       <div aria-live="polite" className="live">
         {notice && (
           <div className={`notice ${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
@@ -296,6 +424,20 @@ export default function App() {
       <section aria-labelledby="h-pair">
         <h2 id="h-pair">Add a device</h2>
         <div className="group">
+          {isPhone && !state.pairing_code && (
+            <div className="row">
+              <span className="icon-tile accent" aria-hidden>
+                <QrIcon />
+              </span>
+              <div className="grow">
+                <div className="title">Scan a QR code</div>
+                <div className="subtitle wrap-text">On your computer, press Show code, then scan it here</div>
+              </div>
+              <button type="button" className="btn primary" onClick={scanToPair}>
+                Scan
+              </button>
+            </div>
+          )}
           {state.pairing_code ? (
             <div className="codebox">
               <span className="icon-tile accent" aria-hidden>
@@ -476,6 +618,17 @@ export default function App() {
       <section aria-labelledby="h-save">
         <h2 id="h-save">Received files</h2>
         <div className="group">
+          {isPhone ? (
+            <div className="row">
+              <span className="icon-tile accent" aria-hidden>
+                <FolderIcon size={18} />
+              </span>
+              <div className="grow">
+                <div className="title">Saved to your phone</div>
+                <div className="subtitle wrap-text">Photos and videos go to your gallery (cpy album), other files to Download/cpy.</div>
+              </div>
+            </div>
+          ) : (
           <div className="row folder-row">
             <span className="icon-tile accent" aria-hidden>
               <FolderIcon size={18} />
@@ -500,11 +653,43 @@ export default function App() {
               </button>
             </span>
           </div>
+          )}
         </div>
       </section>
 
+      {!isPhone && (
+        <section aria-labelledby="h-startup">
+          <h2 id="h-startup">This computer</h2>
+          <div className="group">
+            <div className="row">
+              <div className="grow">
+                <div className="title">Open at login</div>
+                <div className="subtitle wrap-text">Starts in the tray so sync is always on. Closing the window keeps cpy running there.</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={state.autostart}
+                aria-label="Open at login"
+                className="switch"
+                onClick={() => invoke("set_autostart", { on: !state.autostart }).catch((e) => setNotice({ kind: "err", text: String(e) }))}
+              >
+                <span className="knob" />
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section aria-labelledby="h-recent">
-        <h2 id="h-recent">Recent</h2>
+        <div className="section-head">
+          <h2 id="h-recent">Recent</h2>
+          {state.history.length > 0 && (
+            <button type="button" className="link-btn" onClick={() => invoke("clear_history")}>
+              Clear
+            </button>
+          )}
+        </div>
         <div className="group">
           {state.history.length === 0 ? (
             <p className="row empty">
@@ -573,7 +758,7 @@ export default function App() {
                         {h.status === "failed" ? "Retry" : "Send now"}
                       </button>
                     )}
-                    {h.on_disk && h.status === "done" && (
+                    {h.on_disk && h.status === "done" && !isPhone && (
                       <button
                         type="button"
                         className="icon-btn"

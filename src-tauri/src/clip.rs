@@ -34,9 +34,15 @@ pub fn spawn_watcher(state: Arc<AppState>, rx: Receiver<ClipWrite>) {
             }
         };
         let mut seen = stamp(&mut cb);
+        // Text last sent or received. Some setups (clipboard managers, an Android
+        // emulator mirroring its clipboard) write the same text back; never resend it.
+        let mut last_text: Option<String> = None;
         loop {
             match rx.recv_timeout(POLL) {
                 Ok(w) => {
+                    if let ClipWrite::Text(t) = &w {
+                        last_text = Some(t.clone());
+                    }
                     if let Err(e) = apply(&mut cb, w) {
                         eprintln!("cpy: could not write clipboard: {e:#}");
                     }
@@ -53,6 +59,12 @@ pub fn spawn_watcher(state: Arc<AppState>, rx: Receiver<ClipWrite>) {
                 seen = now;
                 if !state.is_paused() && !state.peers().is_empty() {
                     if let Some((out, content)) = read_local(&mut cb, &state) {
+                        if let Outgoing::Text(t) = &out {
+                            if last_text.as_deref() == Some(t.as_str()) {
+                                continue;
+                            }
+                            last_text = Some(t.clone());
+                        }
                         transfer::broadcast(&state, out, content, false);
                     }
                 }

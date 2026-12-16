@@ -226,3 +226,15 @@ h3 { display: flex; align-items: center; gap: 6px; margin: 16px 0 6px 12px; font
   .btn:active { transform: none; }
   .spinner { border-top-color: var(--fill); }
 }
+
+/* ---------- phone ---------- */
+.send-clip { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 48px; font-size: 16px; margin: 4px 0 8px; }
+.wrap-text { white-space: normal; }
+@supports (padding: env(safe-area-inset-top)) {
+  main { padding-top: max(18px, env(safe-area-inset-top)); padding-bottom: max(32px, env(safe-area-inset-bottom)); }
+  /* Header runs under the status bar on phones; keep its content below it. */
+  .top { margin-top: calc(-1 * max(18px, env(safe-area-inset-top))); padding-top: calc(14px + env(safe-area-inset-top)); }
+}
+.section-head { display: flex; align-items: baseline; justify-content: space-between; padding-right: 12px; }
+.section-head .link-btn { font-size: 12.5px; margin: 0 0 6px; }
+.update-bar { margin: 8px 0 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
