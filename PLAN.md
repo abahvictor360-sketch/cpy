@@ -62,7 +62,7 @@ Save the file to Downloads/cpy, or the folder the user picked in settings. Put i
 
 1. **Core + desktop text on LAN.** Tauri app on Windows and Mac, mDNS, QR pairing, encrypted text sync.
 2. **Images and files on desktop.** PNG clipboard, file lists, chunked transfer, progress, chosen save folder. Auto-sync up to 100 MB; bigger items sent by hand (Send now, drag onto window) up to 64 GB. Done in v0.2.0.
-3. **Relay.** WebSocket server, deploy on VPS, automatic fallback, offline hold.
+3. **Relay.** WebSocket server, deploy on VPS, automatic fallback, offline hold. Built: `relay/` (Rust, Docker), LAN first then relay, items up to 10 MB held 24 h sealed to the recipient (Noise X). Hosting not chosen yet.
 4. **Android.** Share target, quick tile, notifications, receive to clipboard or gallery.
 5. **iOS.** Share extension, Shortcut action, notifications, receive in foreground.
 6. **Polish.** History, start at login, installers (MSI, DMG), signed builds, auto-update.

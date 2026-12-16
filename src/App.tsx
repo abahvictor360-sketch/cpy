@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
 import { invoke, listen, onFileDrop, pickFolder } from "./api";
-import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, CloudIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
 
 type Device = { id: string; name: string; online: boolean };
 type HistoryItem = {
@@ -12,7 +12,7 @@ type HistoryItem = {
   text: string;
   truncated: boolean;
   ts: number;
-  status: "done" | "transferring" | "failed" | "too_large";
+  status: "done" | "transferring" | "failed" | "too_large" | "held";
   done: number;
   total: number;
   on_disk: boolean;
@@ -36,6 +36,8 @@ type UiState = {
   history: HistoryItem[];
   received_dir: string;
   received_dir_is_default: boolean;
+  relay_url: string;
+  relay_status: "off" | "connecting" | "connected" | "unreachable";
 };
 
 function timeAgo(ts: number): string {
@@ -88,6 +90,20 @@ export default function App() {
       setNotice({ kind: "ok", text: "Received files will be saved there" });
     } catch (err) {
       setNotice({ kind: "err", text: String(err) });
+    }
+  };
+
+  const relayId = useId();
+  const relayErrId = useId();
+  const [relayDraft, setRelayDraft] = useState<string | null>(null);
+  const [relayError, setRelayError] = useState<string | null>(null);
+  const saveRelay = async (url: string) => {
+    setRelayError(null);
+    try {
+      await invoke("set_relay_url", { url });
+      setRelayDraft(null);
+    } catch (err) {
+      setRelayError(String(err));
     }
   };
 
@@ -393,6 +409,70 @@ export default function App() {
         </div>
       </section>
 
+      <section aria-labelledby="h-relay">
+        <h2 id="h-relay">Different networks</h2>
+        <div className="group">
+          <div className="row wrap">
+            <span className="icon-tile accent" aria-hidden>
+              <CloudIcon />
+            </span>
+            <div className="grow">
+              <div className="title">Relay server</div>
+              <div className="subtitle">
+                <span className={`dot ${state.relay_status === "connected" ? "on" : "off"}`} aria-hidden />
+                {{
+                  off: "Off. Only devices on this network sync.",
+                  connecting: "Connecting…",
+                  connected: "Connected. Devices on other networks can sync.",
+                  unreachable: "Can't reach the relay. Retrying.",
+                }[state.relay_status]}
+              </div>
+            </div>
+            {relayDraft === null && (
+              <button type="button" className="btn" onClick={() => setRelayDraft(state.relay_url)}>
+                {state.relay_url ? "Edit" : "Set up"}
+              </button>
+            )}
+            {relayDraft !== null && (
+              <form
+                className="pairform"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveRelay(relayDraft);
+                }}
+              >
+                <label htmlFor={relayId}>Relay address. Leave empty to turn it off.</label>
+                <div className="pairrow">
+                  <input
+                    id={relayId}
+                    className="url-input"
+                    autoFocus
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder="wss://relay.example.com"
+                    value={relayDraft}
+                    aria-invalid={!!relayError}
+                    aria-describedby={relayError ? relayErrId : undefined}
+                    onChange={(e) => setRelayDraft(e.target.value)}
+                  />
+                  <button type="button" className="btn" onClick={() => { setRelayDraft(null); setRelayError(null); }}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn primary">
+                    Save
+                  </button>
+                </div>
+                {relayError && (
+                  <p id={relayErrId} className="field-error" role="alert">
+                    {relayError}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+        </div>
+      </section>
+
       <section aria-labelledby="h-save">
         <h2 id="h-save">Received files</h2>
         <div className="group">
@@ -479,7 +559,10 @@ export default function App() {
                           <span style={{ transform: `scaleX(${pct / 100})` }} />
                         </span>
                       )}
-                      {h.status === "failed" && <span className="item-error">Transfer failed</span>}
+                      {h.status === "failed" && <span className="item-error">Not delivered</span>}
+                      {h.status === "held" && (
+                        <span className="item-note">Waiting on the relay. Delivered when the other device comes online (within 24 hours).</span>
+                      )}
                       {h.status === "too_large" && h.direction === "sent" && (
                         <span className="item-note">Over 100 MB, so it was not sent automatically.</span>
                       )}

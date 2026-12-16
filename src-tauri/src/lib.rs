@@ -1,6 +1,7 @@
 mod clip;
 mod discovery;
 mod net;
+mod relay;
 mod state;
 mod store;
 mod transfer;
@@ -35,6 +36,9 @@ struct UiState {
     history: Vec<HistoryItem>,
     received_dir: String,
     received_dir_is_default: bool,
+    relay_url: String,
+    /// "off" | "connecting" | "connected" | "unreachable"
+    relay_status: String,
 }
 
 #[tauri::command]
@@ -44,6 +48,8 @@ fn get_state(state: St) -> UiState {
     let code = state.pairing_code();
     UiState {
         received_dir: state.received_dir().display().to_string(),
+        relay_url: store::load_settings(&state.data_dir).relay_url.unwrap_or_default(),
+        relay_status: state.relay_status(),
         received_dir_is_default: state.is_default_received_dir(),
         name: state.identity.name.clone(),
         id: state.identity.public_key.clone(),
@@ -130,6 +136,25 @@ fn set_received_dir(state: St, path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Use this relay server (empty = none). Accepts wss://host, https://host or a bare host.
+#[tauri::command]
+fn set_relay_url(state: St, url: String) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !url.is_empty() {
+        let ok = ["wss://", "ws://", "https://", "http://"].iter().any(|p| url.starts_with(p))
+            || !url.contains("://");
+        if !ok || url.contains(char::is_whitespace) {
+            return Err("Enter an address like wss://relay.example.com".into());
+        }
+    }
+    let mut settings = store::load_settings(&state.data_dir);
+    settings.relay_url = if url.is_empty() { None } else { Some(url.clone()) };
+    store::save_settings(&state.data_dir, &settings);
+    relay::set_url(&state, url);
+    state.notify();
+    Ok(())
+}
+
 /// Open the folder where received files are saved.
 #[tauri::command]
 fn open_received_dir(state: St) -> Result<(), String> {
@@ -205,6 +230,11 @@ pub fn run() {
             state.port.store(port, Ordering::Relaxed);
             let mdns = discovery::start(state.clone(), port)?;
             app.manage(mdns);
+            let relay_url = std::env::var("CPY_RELAY")
+                .ok()
+                .or_else(|| store::load_settings(&state.data_dir).relay_url)
+                .unwrap_or_default();
+            relay::start(state.clone(), relay_url);
             clip::spawn_watcher(state, clip_rx);
             Ok(())
         })
@@ -220,7 +250,8 @@ pub fn run() {
             send_now,
             send_paths,
             set_received_dir,
-            open_received_dir
+            open_received_dir,
+            set_relay_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running cpy");

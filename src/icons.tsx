@@ -79,3 +79,9 @@ export const FolderIcon = ({ size = 16 }: P) => (
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
   </svg>
 );
+
+export const CloudIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4.25 4.25 0 0 1-.5 8.5z" />
+  </svg>
+);

@@ -16,8 +16,9 @@ use spake2::{Ed25519Group, Identity as SpakeId, Password, Spake2};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
 use tokio::time::timeout;
 
 pub const PATTERN_XX: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -62,15 +63,32 @@ pub struct Item {
     pub size: u64,
 }
 
+// ---------- streams ----------
+
+/// Any byte stream a session can run over: a LAN TCP socket, or a tunnel through the relay.
+pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for T {}
+pub type Stream = Box<dyn ByteStream>;
+
+/// The device could not be reached on the LAN or through the relay.
+#[derive(Debug)]
+pub struct PeerOffline;
+impl std::fmt::Display for PeerOffline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the device is offline")
+    }
+}
+impl std::error::Error for PeerOffline {}
+
 // ---------- framing ----------
 
-async fn write_frame(s: &mut TcpStream, data: &[u8]) -> Result<()> {
+pub(crate) async fn write_frame(s: &mut Stream, data: &[u8]) -> Result<()> {
     s.write_u16(data.len() as u16).await?;
     s.write_all(data).await?;
     Ok(())
 }
 
-async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
+pub(crate) async fn read_frame(s: &mut Stream) -> Result<Vec<u8>> {
     let n = s.read_u16().await? as usize;
     let mut b = vec![0u8; n];
     s.read_exact(&mut b).await?;
@@ -78,7 +96,7 @@ async fn read_frame(s: &mut TcpStream) -> Result<Vec<u8>> {
 }
 
 pub struct Secure {
-    stream: TcpStream,
+    stream: Stream,
     t: TransportState,
 }
 
@@ -150,7 +168,7 @@ impl Secure {
 
 // ---------- handshakes ----------
 
-async fn handshake_initiator(s: &mut TcpStream, mut hs: HandshakeState) -> Result<TransportState> {
+async fn handshake_initiator(s: &mut Stream, mut hs: HandshakeState) -> Result<TransportState> {
     let mut buf = vec![0u8; NOISE_MAX];
     let n = hs.write_message(&[], &mut buf)?;
     write_frame(s, &buf[..n]).await?;
@@ -161,7 +179,7 @@ async fn handshake_initiator(s: &mut TcpStream, mut hs: HandshakeState) -> Resul
     Ok(hs.into_transport_mode()?)
 }
 
-async fn handshake_responder(s: &mut TcpStream, mut hs: HandshakeState) -> Result<TransportState> {
+async fn handshake_responder(s: &mut Stream, mut hs: HandshakeState) -> Result<TransportState> {
     let mut buf = vec![0u8; NOISE_MAX];
     let m = read_frame(s).await?;
     hs.read_message(&m, &mut buf)?;
@@ -172,7 +190,11 @@ async fn handshake_responder(s: &mut TcpStream, mut hs: HandshakeState) -> Resul
     Ok(hs.into_transport_mode()?)
 }
 
-async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
+async fn connect_any(addrs: &[SocketAddr]) -> Result<Stream> {
+    // Testing aid: force the relay path even when the LAN works.
+    if std::env::var_os("CPY_NO_LAN").is_some() {
+        bail!("LAN disabled by CPY_NO_LAN");
+    }
     let mut sorted: Vec<SocketAddr> = addrs.to_vec();
     sorted.sort_by_key(|a| !a.is_ipv4());
     sorted.dedup();
@@ -181,7 +203,7 @@ async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
         match timeout(CONNECT_TIMEOUT, TcpStream::connect(a)).await {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
-                return Ok(s);
+                return Ok(Box::new(s));
             }
             Ok(Err(e)) => last_err = anyhow!("{a}: {e}"),
             Err(_) => last_err = anyhow!("{a}: timed out"),
@@ -190,9 +212,25 @@ async fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
     Err(last_err)
 }
 
-/// Open an authenticated channel to a paired device.
-pub async fn connect(state: &AppState, addrs: &[SocketAddr], expected_id: &str) -> Result<Secure> {
-    let mut stream = connect_any(addrs).await?;
+/// Open an authenticated channel to a paired device: directly on the LAN if possible,
+/// otherwise through the relay. Fails with `PeerOffline` when neither works.
+pub async fn connect_peer(state: &Arc<AppState>, peer: &Peer) -> Result<Secure> {
+    let addrs = state.peer_addrs(peer);
+    let stream = match connect_any(&addrs).await {
+        Ok(s) => s,
+        Err(lan_err) => match crate::relay::dial(state, &peer.id).await {
+            Ok(s) => s,
+            Err(e) if e.downcast_ref::<PeerOffline>().is_some() => return Err(e),
+            Err(e) => {
+                eprintln!("cpy: relay dial to {} failed: {e:#}", peer.name);
+                return Err(anyhow::Error::new(PeerOffline).context(format!("LAN: {lan_err:#}")));
+            }
+        },
+    };
+    open_session(state, stream, &peer.id).await
+}
+
+async fn open_session(state: &AppState, mut stream: Stream, expected_id: &str) -> Result<Secure> {
     stream.write_u8(MODE_NORMAL).await?;
     let hs = Builder::new(PATTERN_XX.parse()?)
         .local_private_key(&state.identity.private_bytes())
@@ -259,7 +297,7 @@ pub async fn run_server(state: Arc<AppState>) -> Result<u16> {
                     let st = state.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = s.set_nodelay(true);
-                        if let Err(e) = handle_conn(st, s).await {
+                        if let Err(e) = handle_conn(st, Box::new(s)).await {
                             eprintln!("cpy: connection from {addr}: {e:#}");
                         }
                     });
@@ -274,7 +312,7 @@ pub async fn run_server(state: Arc<AppState>) -> Result<u16> {
     Ok(port)
 }
 
-async fn handle_conn(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
+pub async fn handle_conn(state: Arc<AppState>, mut s: Stream) -> Result<()> {
     let mode = timeout(HANDSHAKE_TIMEOUT, s.read_u8()).await??;
     match mode {
         MODE_NORMAL => handle_normal(state, s).await,
@@ -283,7 +321,7 @@ async fn handle_conn(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
     }
 }
 
-async fn handle_normal(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
+async fn handle_normal(state: Arc<AppState>, mut s: Stream) -> Result<()> {
     let hs = Builder::new(PATTERN_XX.parse()?)
         .local_private_key(&state.identity.private_bytes())
         .build_responder()?;
@@ -300,7 +338,7 @@ async fn handle_normal(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
     }
 }
 
-async fn handle_pair(state: Arc<AppState>, mut s: TcpStream) -> Result<()> {
+async fn handle_pair(state: Arc<AppState>, mut s: Stream) -> Result<()> {
     // One attempt per code: take it now so a wrong guess burns it.
     let code = state.take_pairing_code().ok_or_else(|| anyhow!("pair request with no active code"))?;
     state.notify();

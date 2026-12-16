@@ -15,6 +15,8 @@ const s = {
   nearby: [{ id: "c", name: "LAPTOP-7Q2K", online: true }],
   received_dir: "C:\\Users\\Victor\\Downloads\\cpy",
     received_dir_is_default: true,
+    relay_url: "",
+    relay_status: "off",
     history: [
     { id: "h0", direction: "received", device: "Victor's MacBook Air", kind: "files", text: "launch-teaser.mp4", truncated: false, ts: now - 5_000, status: "transferring", done: 31_000_000, total: 48_200_000, on_disk: false },
     { id: "h4", direction: "sent", device: "this device", kind: "image", text: "Image 1920 × 1080", truncated: false, ts: now - 60_000, status: "done", done: 1_400_000, total: 1_400_000, on_disk: false },
@@ -37,6 +39,10 @@ export function mockInvoke(cmd: string, args?: Record<string, unknown>): unknown
       return s.pairing_code;
     case "cancel_pairing":
       s.pairing_code = null;
+      return null;
+    case "set_relay_url":
+      s.relay_url = String(args?.url ?? "");
+      s.relay_status = s.relay_url ? "connected" : "off";
       return null;
     case "set_paused":
       s.paused = Boolean(args?.paused);

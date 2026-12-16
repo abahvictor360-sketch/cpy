@@ -68,6 +68,9 @@ pub struct Settings {
     /// Folder where received images and files are saved. None = default (Downloads/cpy).
     #[serde(default)]
     pub received_dir: Option<PathBuf>,
+    /// Relay server address, e.g. wss://relay.example.com. None = no relay.
+    #[serde(default)]
+    pub relay_url: Option<String>,
 }
 
 pub fn load_settings(dir: &Path) -> Settings {

@@ -123,8 +123,7 @@ pub async fn send_to_peer(
     manual: bool,
     progress: &Progress,
 ) -> Result<()> {
-    let addrs = state.peer_addrs(peer);
-    let mut sec = net::connect(state, &addrs, &peer.id).await?;
+    let mut sec = net::connect_peer(state, peer).await?;
     let text = match out {
         Outgoing::Text(t) => t.clone(),
         _ => String::new(),
@@ -201,6 +200,46 @@ pub async fn receive(state: &Arc<AppState>, peer: &Peer, sec: &mut Secure, msg: 
         return Ok(());
     }
 
+    let dir = start_item(state, peer, &id, &kind, &items, total, ts).await?;
+    sec.send(&Msg::Reply { id: id.clone(), ok: true, reason: String::new() }).await?;
+    write_items(state, &id, &kind, &items, &dir, &mut Source::Live(sec)).await?;
+    sec.send(&Msg::Reply { id, ok: true, reason: String::new() }).await?;
+    Ok(())
+}
+
+/// Where the bytes of an incoming item come from: a live session, or a held item in memory.
+enum Source<'a> {
+    Live(&'a mut Secure),
+    Mem { data: &'a [u8], pos: usize },
+}
+
+impl Source<'_> {
+    async fn next(&mut self, left: u64) -> Result<Vec<u8>> {
+        match self {
+            Source::Live(sec) => sec.recv_raw().await,
+            Source::Mem { data, pos } => {
+                let n = (left.min(MAX_PLAIN_CHUNK as u64) as usize).min(data.len() - *pos);
+                if n == 0 {
+                    bail!("held item is shorter than announced");
+                }
+                let out = data[*pos..*pos + n].to_vec();
+                *pos += n;
+                Ok(out)
+            }
+        }
+    }
+}
+
+/// Add the history entry for an incoming image or file set; returns the folder to save in.
+async fn start_item(
+    state: &Arc<AppState>,
+    peer: &Peer,
+    id: &str,
+    kind: &str,
+    items: &[Item],
+    total: u64,
+    ts: u64,
+) -> Result<PathBuf> {
     // Save straight into the chosen folder; clashing names get " (1)", " (2)", ...
     let dir = state.received_dir();
     tokio::fs::create_dir_all(&dir).await?;
@@ -209,19 +248,29 @@ pub async fn receive(state: &Arc<AppState>, peer: &Peer, sec: &mut Secure, msg: 
     } else {
         files_label(&items.iter().map(|i| safe_name(&i.name)).collect::<Vec<_>>())
     };
-    state.push_history(HistoryItem::transfer(id.clone(), "received", &peer.name, &kind, label, total, ts), None);
-    sec.send(&Msg::Reply { id: id.clone(), ok: true, reason: String::new() }).await?;
+    state.push_history(HistoryItem::transfer(id.to_string(), "received", &peer.name, kind, label, total, ts), None);
+    Ok(dir)
+}
 
-    let progress = Progress::new(id.clone());
+/// Save the bytes of an incoming item, then put it on the clipboard.
+async fn write_items(
+    state: &Arc<AppState>,
+    id: &str,
+    kind: &str,
+    items: &[Item],
+    dir: &Path,
+    src: &mut Source<'_>,
+) -> Result<()> {
+    let progress = Progress::new(id.to_string());
     let mut created: Vec<PathBuf> = Vec::new();
     let result = async {
-        for item in &items {
+        for item in items {
             let name = if kind == "image" { "Pasted image.png".to_string() } else { safe_name(&item.name) };
-            let (path, mut f) = create_unique(&dir, &name).await?;
+            let (path, mut f) = create_unique(dir, &name).await?;
             created.push(path.clone());
             let mut left = item.size;
             while left > 0 {
-                let chunk = sec.recv_raw().await?;
+                let chunk = src.next(left).await?;
                 if chunk.len() as u64 > left {
                     bail!("sender sent more data than announced");
                 }
@@ -238,12 +287,11 @@ pub async fn receive(state: &Arc<AppState>, peer: &Peer, sec: &mut Secure, msg: 
 
     match result {
         Ok(()) => {
-            sec.send(&Msg::Reply { id: id.clone(), ok: true, reason: String::new() }).await?;
             let content = if kind == "image" {
                 let p = paths[0].clone();
                 let size = image_size(&p);
                 state.write_clipboard(ClipWrite::Image(p.clone()));
-                state.update_history(&id, |h| {
+                state.update_history(id, |h| {
                     if let Some((w, hgt)) = size {
                         h.text = format!("Image {w} × {hgt}");
                     }
@@ -253,8 +301,8 @@ pub async fn receive(state: &Arc<AppState>, peer: &Peer, sec: &mut Secure, msg: 
                 state.write_clipboard(ClipWrite::Files(paths.clone()));
                 Content::Files(paths)
             };
-            state.set_content(&id, content);
-            state.update_history(&id, |h| {
+            state.set_content(id, content);
+            state.update_history(id, |h| {
                 h.status = "done".into();
                 h.done = h.total;
                 h.on_disk = true;
@@ -262,11 +310,169 @@ pub async fn receive(state: &Arc<AppState>, peer: &Peer, sec: &mut Secure, msg: 
             Ok(())
         }
         Err(e) => {
-            state.update_history(&id, |h| h.status = "failed".into());
+            state.update_history(id, |h| h.status = "failed".into());
             for p in &paths {
                 let _ = tokio::fs::remove_file(p).await;
             }
             Err(anyhow!("receiving {id} failed: {e:#}"))
+        }
+    }
+}
+
+// ---------- held items (offline delivery through the relay) ----------
+
+/// Largest item held on the relay for an offline device.
+pub const HOLD_MAX: u64 = 10 * 1024 * 1024;
+const PATTERN_X: &str = "Noise_X_25519_ChaChaPoly_BLAKE2s";
+
+fn push_frame(out: &mut Vec<u8>, msg: &[u8]) {
+    out.extend_from_slice(&(msg.len() as u16).to_be_bytes());
+    out.extend_from_slice(msg);
+}
+
+/// Encrypt an item to one device's key (Noise X: only that device can open it, and it can
+/// tell who sent it). Layout: frames of [u16 length][Noise message].
+fn build_held(state: &AppState, to: &str, id: &str, ts: u64, out: &Outgoing) -> Result<Vec<u8>> {
+    let remote = hex::decode(to)?;
+    let mut hs = snow::Builder::new(PATTERN_X.parse()?)
+        .local_private_key(&state.identity.private_bytes())
+        .remote_public_key(&remote)
+        .build_initiator()?;
+    let mut buf = vec![0u8; 65535];
+    let mut blob = Vec::new();
+    let n = hs.write_message(&[], &mut buf)?;
+    push_frame(&mut blob, &buf[..n]);
+    let mut t = hs.into_transport_mode()?;
+
+    let text = match out {
+        Outgoing::Text(t) => t.clone(),
+        _ => String::new(),
+    };
+    let msg = Msg::Clip { id: id.to_string(), kind: out.kind().into(), text, ts, items: out.items(), manual: false };
+    let body = serde_json::to_vec(&msg)?;
+    let mut plain = (body.len() as u32).to_be_bytes().to_vec();
+    plain.extend_from_slice(&body);
+    match out {
+        Outgoing::Text(_) => {}
+        Outgoing::Image { png, .. } => plain.extend_from_slice(png),
+        Outgoing::Files(files) => {
+            for (p, _) in files {
+                plain.extend_from_slice(&std::fs::read(p)?);
+            }
+        }
+    }
+    for chunk in plain.chunks(MAX_PLAIN_CHUNK) {
+        let n = t.write_message(chunk, &mut buf)?;
+        push_frame(&mut blob, &buf[..n]);
+    }
+    Ok(blob)
+}
+
+/// Open an item the relay held for us, and handle it like one received live.
+pub async fn deliver_held(state: &Arc<AppState>, from: &str, blob: &[u8]) -> Result<()> {
+    let peer = state.find_peer(from).ok_or_else(|| anyhow!("held item from an unpaired device"))?;
+    let mut frames = Vec::new();
+    let mut i = 0;
+    while i + 2 <= blob.len() {
+        let n = u16::from_be_bytes([blob[i], blob[i + 1]]) as usize;
+        i += 2;
+        if i + n > blob.len() {
+            bail!("held item is cut short");
+        }
+        frames.push(&blob[i..i + n]);
+        i += n;
+    }
+    let (first, rest) = frames.split_first().ok_or_else(|| anyhow!("empty held item"))?;
+    let mut hs = snow::Builder::new(PATTERN_X.parse()?)
+        .local_private_key(&state.identity.private_bytes())
+        .build_responder()?;
+    let mut buf = vec![0u8; 65535];
+    hs.read_message(first, &mut buf)?;
+    if hex::encode(hs.get_remote_static().unwrap_or_default()) != peer.id {
+        bail!("held item was not sealed by the device the relay named");
+    }
+    let mut t = hs.into_transport_mode()?;
+    let mut plain = Vec::new();
+    for f in rest {
+        let n = t.read_message(f, &mut buf)?;
+        plain.extend_from_slice(&buf[..n]);
+    }
+    if plain.len() < 4 {
+        bail!("held item is empty");
+    }
+    let len = u32::from_be_bytes(plain[..4].try_into()?) as usize;
+    if plain.len() < 4 + len {
+        bail!("held item is cut short");
+    }
+    let Msg::Clip { id, kind, text, ts, items, .. } = serde_json::from_slice(&plain[4..4 + len])? else {
+        bail!("held item is not a clipboard item");
+    };
+    let data = &plain[4 + len..];
+    if state.is_paused() {
+        return Ok(());
+    }
+    if kind == "text" {
+        if !text.is_empty() {
+            state.write_clipboard(ClipWrite::Text(text.clone()));
+            state.push_history(HistoryItem::new(id, "received", &peer.name, &text, ts), Some(Content::Text(text)));
+        }
+        return Ok(());
+    }
+    if kind != "image" && kind != "files" {
+        bail!("unsupported kind {kind}");
+    }
+    let total: u64 = items.iter().map(|i| i.size).sum();
+    if items.is_empty() || total != data.len() as u64 || total > HOLD_MAX {
+        bail!("held item sizes do not match");
+    }
+    let dir = start_item(state, &peer, &id, &kind, &items, total, ts).await?;
+    write_items(state, &id, &kind, &items, &dir, &mut Source::Mem { data, pos: 0 }).await
+}
+
+/// How a send to one device ended.
+#[derive(PartialEq)]
+enum Outcome {
+    Sent,
+    Held,
+    Failed,
+}
+
+/// Send to one device. If it is offline and the item is small, hold it on the relay.
+async fn send_or_hold(
+    state: &Arc<AppState>,
+    peer: &Peer,
+    id: &str,
+    ts: u64,
+    out: &Outgoing,
+    manual: bool,
+    progress: &Progress,
+) -> Outcome {
+    let err = match send_to_peer(state, peer, id, ts, out, manual, progress).await {
+        Ok(()) => return Outcome::Sent,
+        Err(e) => e,
+    };
+    let offline = err.chain().any(|c| c.downcast_ref::<net::PeerOffline>().is_some());
+    let size = match out {
+        Outgoing::Text(t) => t.len() as u64,
+        _ => out.total(),
+    };
+    if !offline || !crate::relay::enabled(state) || size > HOLD_MAX {
+        eprintln!("cpy: send to {} failed: {err:#}", peer.name);
+        return Outcome::Failed;
+    }
+    let blob = match build_held(state, &peer.id, id, ts, out) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cpy: could not seal item for {}: {e:#}", peer.name);
+            return Outcome::Failed;
+        }
+    };
+    match crate::relay::put(state, &peer.id, blob).await {
+        Ok(true) => Outcome::Sent,
+        Ok(false) => Outcome::Held,
+        Err(e) => {
+            eprintln!("cpy: relay hold for {} failed: {e:#}", peer.name);
+            Outcome::Failed
         }
     }
 }
@@ -331,26 +537,27 @@ fn start_send(state: &Arc<AppState>, id: String, ts: u64, out: Outgoing, manual:
             .map(|peer| {
                 let (st, out, progress, id) = (st.clone(), out.clone(), progress.clone(), id.clone());
                 tauri::async_runtime::spawn(async move {
-                    let r = send_to_peer(&st, &peer, &id, ts, &out, manual, &progress).await;
-                    if let Err(e) = &r {
-                        eprintln!("cpy: send to {} failed: {e:#}", peer.name);
-                    }
-                    r.is_ok()
+                    send_or_hold(&st, &peer, &id, ts, &out, manual, &progress).await
                 })
             })
             .collect();
-        let mut any_ok = false;
+        let mut outcomes = Vec::new();
         for t in tasks {
-            any_ok |= t.await.unwrap_or(false);
+            outcomes.push(t.await.unwrap_or(Outcome::Failed));
         }
-        if !matches!(*out, Outgoing::Text(_)) {
-            st.update_history(&id, |h| {
-                h.status = if any_ok { "done" } else { "failed" }.into();
-                if any_ok {
-                    h.done = h.total;
-                }
-            });
-        }
+        let status = if outcomes.contains(&Outcome::Sent) {
+            "done"
+        } else if outcomes.contains(&Outcome::Held) {
+            "held"
+        } else {
+            "failed"
+        };
+        st.update_history(&id, |h| {
+            h.status = status.into();
+            if status == "done" {
+                h.done = h.total;
+            }
+        });
     });
 }
 

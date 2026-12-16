@@ -117,6 +117,9 @@ pub struct AppState {
     /// Where received images and files are saved (user setting, or the default).
     received_dir: Mutex<PathBuf>,
     default_received_dir: PathBuf,
+    /// Relay client handle, set once at startup.
+    pub relay: std::sync::OnceLock<crate::relay::Handle>,
+    relay_status: Mutex<String>,
 }
 
 pub fn now_ms() -> u64 {
@@ -151,6 +154,8 @@ impl AppState {
             clip_tx,
             received_dir: Mutex::new(received_dir.clone()),
             default_received_dir: received_dir,
+            relay: std::sync::OnceLock::new(),
+            relay_status: Mutex::new("off".into()),
         }
     }
 
@@ -177,6 +182,22 @@ impl AppState {
             if d.is_dir() {
                 *self.received_dir.lock().unwrap() = d;
             }
+        }
+    }
+
+    pub fn relay_status(&self) -> String {
+        self.relay_status.lock().unwrap().clone()
+    }
+
+    pub fn set_relay_status(&self, s: &str) {
+        let changed = {
+            let mut cur = self.relay_status.lock().unwrap();
+            let changed = *cur != s;
+            *cur = s.to_string();
+            changed
+        };
+        if changed {
+            self.notify();
         }
     }
 
