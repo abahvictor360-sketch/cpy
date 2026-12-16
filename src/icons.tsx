@@ -1,0 +1,60 @@
+// Inline outline icons (Lucide-style, 24px grid). Decorative by default: aria-hidden.
+type P = { size?: number };
+const base = (size: number) => ({
+  width: size,
+  height: size,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.8,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+  "aria-hidden": true,
+});
+
+export const LaptopIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <rect x="4" y="5" width="16" height="11" rx="2" />
+    <path d="M2 19h20" />
+  </svg>
+);
+
+export const RadarIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <path d="M5 12.5a7 7 0 0 1 14 0" />
+    <path d="M8.5 12.5a3.5 3.5 0 0 1 7 0" />
+    <circle cx="12" cy="17" r="1.6" />
+  </svg>
+);
+
+export const KeyIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M10.8 12.2 20 3M17 6l2.5 2.5M14.5 8.5 16.5 10.5" />
+  </svg>
+);
+
+export const ArrowUpIcon = ({ size = 14 }: P) => (
+  <svg {...base(size)}>
+    <path d="M12 19V5M6 11l6-6 6 6" />
+  </svg>
+);
+
+export const ArrowDownIcon = ({ size = 14 }: P) => (
+  <svg {...base(size)}>
+    <path d="M12 5v14M6 13l6 6 6-6" />
+  </svg>
+);
+
+export const CheckIcon = ({ size = 14 }: P) => (
+  <svg {...base(size)}>
+    <path d="m5 12 5 5 9-10" />
+  </svg>
+);
+
+export const ClipboardIcon = ({ size = 18 }: P) => (
+  <svg {...base(size)}>
+    <rect x="6" y="4" width="12" height="17" rx="2" />
+    <path d="M9 4h6v3H9z" />
+  </svg>
+);

@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useId, useState } from "react";
+import QRCode from "qrcode";
+import { invoke, listen } from "./api";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, KeyIcon, LaptopIcon, RadarIcon } from "./icons";
+
+type Device = { id: string; name: string; online: boolean };
+type HistoryItem = {
+  id: string;
+  direction: "sent" | "received";
+  device: string;
+  text: string;
+  truncated: boolean;
+  ts: number;
+};
+type UiState = {
+  name: string;
+  id: string;
+  port: number;
+  paused: boolean;
+  pairing_code: string | null;
+  pairing_seconds: number | null;
+  pair_result: string | null;
+  peers: Device[];
+  nearby: Device[];
+  history: HistoryItem[];
+};
+
+function timeAgo(ts: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return "Just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+export default function App() {
+  const [state, setState] = useState<UiState | null>(null);
+  const [pairTarget, setPairTarget] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [qrSvg, setQrSvg] = useState<string | null>(null);
+  const codeId = useId();
+  const codeErrId = useId();
+
+  const refresh = useCallback(async () => {
+    setState(await invoke<UiState>("get_state"));
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const un = listen("state-changed", () => refresh());
+    const tick = setInterval(refresh, 1000);
+    return () => {
+      un.then((f) => f());
+      clearInterval(tick);
+    };
+  }, [refresh]);
+
+  // QR for phones (later phases): carries device id, name, port and the one-time code.
+  const pairCode = state?.pairing_code ?? null;
+  useEffect(() => {
+    if (!pairCode || !state) {
+      setQrSvg(null);
+      return;
+    }
+    const q = new URLSearchParams({ v: "1", id: state.id, name: state.name, port: String(state.port), code: pairCode });
+    QRCode.toString(`cpy://pair?${q}`, { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#0f1f1eff", light: "#ffffffff" } })
+      .then(setQrSvg)
+      .catch(() => setQrSvg(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairCode]);
+
+  // The other device reports pairing results (shown on the device that displayed the code).
+  useEffect(() => {
+    if (state?.pair_result)
+      setNotice({ kind: state.pair_result.startsWith("Paired") ? "ok" : "err", text: state.pair_result });
+  }, [state?.pair_result]);
+
+  if (!state) return <div className="loading">Starting cpy…</div>;
+
+  const openPair = (id: string) => {
+    setPairTarget(id);
+    setCode("");
+    setCodeError(null);
+    setNotice(null);
+  };
+
+  const submitPair = async () => {
+    if (!pairTarget) return;
+    const digits = code.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setCodeError("Enter all 6 digits.");
+      return;
+    }
+    setBusy(true);
+    setCodeError(null);
+    try {
+      const name = await invoke<string>("pair_with", { id: pairTarget, code: digits });
+      setNotice({ kind: "ok", text: `Paired with ${name}` });
+      setPairTarget(null);
+      setCode("");
+    } catch (e) {
+      setCodeError(String(e));
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  };
+
+  const copyAgain = async (id: string) => {
+    await invoke("copy_history", { id });
+    setCopied(id);
+    setTimeout(() => setCopied((c) => (c === id ? null : c)), 1400);
+  };
+
+  const onlineCount = state.peers.filter((p) => p.online).length;
+  const status = state.paused
+    ? { cls: "paused", text: "Sync paused" }
+    : state.peers.length === 0
+      ? { cls: "idle", text: "Pair a device to start" }
+      : onlineCount > 0
+        ? { cls: "on", text: `Syncing with ${onlineCount} device${onlineCount > 1 ? "s" : ""}` }
+        : { cls: "idle", text: "Paired devices are offline" };
+
+  return (
+    <main>
+      <header className="top">
+        <div className="brand">
+          <div className="logo" aria-hidden>
+            <span />
+            <span />
+          </div>
+          <div>
+            <h1>cpy</h1>
+            <p className={`status ${status.cls}`}>
+              <span className="dot" aria-hidden />
+              {status.text}
+            </p>
+          </div>
+        </div>
+        <label className="switch-row">
+          <span className="switch-label">Sync</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={!state.paused}
+            aria-label="Clipboard sync"
+            className="switch"
+            onClick={() => invoke("set_paused", { paused: !state.paused })}
+          >
+            <span className="knob" />
+          </button>
+        </label>
+      </header>
+
+      <div aria-live="polite" className="live">
+        {notice && (
+          <div className={`notice ${notice.kind}`} role={notice.kind === "err" ? "alert" : "status"}>
+            <span>{notice.text}</span>
+            <button type="button" className="link" onClick={() => setNotice(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
+      </div>
+
+      <section aria-labelledby="h-devices">
+        <h2 id="h-devices">My devices</h2>
+        <div className="group">
+          {state.peers.length === 0 ? (
+            <p className="row empty">No paired devices yet.</p>
+          ) : (
+            <ul>
+              {state.peers.map((p) => (
+                <li className="row" key={p.id}>
+                  <span className="icon-tile" aria-hidden>
+                    <LaptopIcon />
+                  </span>
+                  <div className="grow">
+                    <div className="title">{p.name}</div>
+                    <div className="subtitle">
+                      <span className={`dot ${p.online ? "on" : "off"}`} aria-hidden />
+                      {p.online ? "Online" : "Not on this network"}
+                    </div>
+                  </div>
+                  {confirmRemove === p.id ? (
+                    <div className="actions">
+                      <button type="button" className="btn" onClick={() => setConfirmRemove(null)}>
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn destructive"
+                        onClick={() => {
+                          invoke("remove_peer", { id: p.id });
+                          setConfirmRemove(null);
+                        }}
+                      >
+                        Unpair
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Unpair ${p.name}`}
+                      onClick={() => setConfirmRemove(p.id)}
+                    >
+                      Unpair
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="h-pair">
+        <h2 id="h-pair">Add a device</h2>
+        <div className="group">
+          {state.pairing_code ? (
+            <div className="codebox">
+              <span className="icon-tile accent" aria-hidden>
+                <KeyIcon />
+              </span>
+              <p>
+                On the other device, choose <b>{state.name}</b> and enter this code.
+              </p>
+              <div className="code" aria-label={`Pairing code ${state.pairing_code.split("").join(" ")}`}>
+                <span>{state.pairing_code.slice(0, 3)}</span>
+                <span>{state.pairing_code.slice(3)}</span>
+              </div>
+              {qrSvg && (
+                <figure className="qr">
+                  <div className="qr-img" role="img" aria-label="QR code for pairing a phone" dangerouslySetInnerHTML={{ __html: qrSvg }} />
+                  <figcaption>On a phone, scan with the cpy app</figcaption>
+                </figure>
+              )}
+              <p className="subtitle center">Expires in {state.pairing_seconds} s</p>
+              <button type="button" className="btn" onClick={() => invoke("cancel_pairing")}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="row">
+              <span className="icon-tile accent" aria-hidden>
+                <KeyIcon />
+              </span>
+              <div className="grow">
+                <div className="title">Show a pairing code</div>
+                <div className="subtitle">Then enter it on the other device</div>
+              </div>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  setNotice(null);
+                  invoke("start_pairing");
+                }}
+              >
+                Show code
+              </button>
+            </div>
+          )}
+        </div>
+
+        <h3>
+          <RadarIcon size={14} /> Nearby on this network
+        </h3>
+        <div className="group">
+          {state.nearby.length === 0 ? (
+            <p className="row empty">
+              <span className="spinner" aria-hidden />
+              Looking for cpy on the same Wi-Fi…
+            </p>
+          ) : (
+            <ul>
+              {state.nearby.map((d) => (
+                <li className="row wrap" key={d.id}>
+                  <span className="icon-tile" aria-hidden>
+                    <LaptopIcon />
+                  </span>
+                  <div className="grow">
+                    <div className="title">{d.name}</div>
+                    <div className="subtitle">Not paired</div>
+                  </div>
+                  {pairTarget !== d.id ? (
+                    <button type="button" className="btn" onClick={() => openPair(d.id)}>
+                      Pair
+                    </button>
+                  ) : (
+                    <form
+                      className="pairform"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        submitPair();
+                      }}
+                    >
+                      <label htmlFor={codeId}>Code shown on {d.name}</label>
+                      <div className="pairrow">
+                        <input
+                          id={codeId}
+                          autoFocus
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={7}
+                          placeholder="000 000"
+                          value={code}
+                          aria-invalid={!!codeError}
+                          aria-describedby={codeError ? codeErrId : undefined}
+                          onChange={(e) => setCode(e.target.value)}
+                        />
+                        <button type="button" className="btn" onClick={() => setPairTarget(null)} disabled={busy}>
+                          Cancel
+                        </button>
+                        <button type="submit" className="btn primary" disabled={busy}>
+                          {busy ? "Pairing…" : "Pair"}
+                        </button>
+                      </div>
+                      {codeError && (
+                        <p id={codeErrId} className="field-error" role="alert">
+                          {codeError}
+                        </p>
+                      )}
+                    </form>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      <section aria-labelledby="h-recent">
+        <h2 id="h-recent">Recent</h2>
+        <div className="group">
+          {state.history.length === 0 ? (
+            <p className="row empty">
+              <ClipboardIcon size={16} />
+              Text you copy on paired devices appears here.
+            </p>
+          ) : (
+            <ul>
+              {state.history.map((h) => (
+                <li key={h.id}>
+                  <button type="button" className="row history" onClick={() => copyAgain(h.id)}>
+                    <span className="meta">
+                      <span className={`dir ${h.direction}`}>
+                        {h.direction === "sent" ? <ArrowUpIcon /> : <ArrowDownIcon />}
+                        {h.direction === "sent" ? "Sent" : `From ${h.device}`}
+                      </span>
+                      <span className={copied === h.id ? "copied" : ""}>
+                        {copied === h.id ? (
+                          <>
+                            <CheckIcon /> Copied
+                          </>
+                        ) : (
+                          timeAgo(h.ts)
+                        )}
+                      </span>
+                    </span>
+                    <span className="text">
+                      {h.text}
+                      {h.truncated ? "…" : ""}
+                    </span>
+                    <span className="sr-only">Copy again</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
