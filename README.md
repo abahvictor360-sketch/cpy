@@ -2,6 +2,8 @@
 
 Shared clipboard between your devices. Copy on one, paste on the other.
 
+Website: https://cpy-app.vercel.app · Download: https://cpy-app.vercel.app/download
+
 Phase 1 (this version): text sync between Windows and macOS desktops on the same network.
 See [PLAN.md](PLAN.md) for the full roadmap.
 
@@ -32,8 +34,11 @@ npm run dev
 
 ### Two instances on one machine
 
+Keep `npm run dev` running, build once with `cargo build` in `src-tauri`, then start the
+debug binary twice with different settings:
+
 ```powershell
-$env:CPY_DATA_DIR = "$env:TEMP\cpy-b"; $env:CPY_NAME = "Test B"; npm run tauri dev
+$env:CPY_DATA_DIR = "$env:TEMP\cpy-b"; $env:CPY_NAME = "Test B"; .\src-tauri\target\debug\cpy.exe
 ```
 
 `CPY_DATA_DIR` keeps a separate identity and peer list. `CPY_NAME` sets the device name
