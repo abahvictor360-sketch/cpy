@@ -38,14 +38,10 @@ export async function pickFolder(current?: string): Promise<string | null> {
   return typeof r === "string" ? r : null;
 }
 
-/// Events from the phone's native side ("focus", "shared"). No-op elsewhere.
-export async function onNativeEvent(event: string, cb: (payload: Record<string, unknown>) => void): Promise<() => void> {
+/// App event with a payload. No-op in the browser preview.
+export async function listenTo<T>(event: string, cb: (payload: T) => void): Promise<() => void> {
   if (!inTauri) return () => {};
-  const { addPluginListener } = await import("@tauri-apps/api/core");
-  const l = await addPluginListener("cpy", event, (p: Record<string, unknown>) => cb(p ?? {}));
-  return () => {
-    l.unregister();
-  };
+  return tauriListen<T>(event, (e) => cb(e.payload));
 }
 
 /// Phone: scan a QR code with the camera. Returns its text, or null if cancelled.

@@ -14,8 +14,26 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing key lives outside the repo: CPY_ANDROID_SIGNING points at a
+// properties file (storeFile, storePassword, keyAlias, keyPassword), default
+// ~/.tauri/cpy-android.properties. Without it, release builds are unsigned.
+val signingProps = Properties().apply {
+    val f = File(System.getenv("CPY_ANDROID_SIGNING") ?: "${System.getProperty("user.home")}/.tauri/cpy-android.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 android {
     compileSdk = 36
+    if (signingProps.getProperty("storeFile") != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
     namespace = "app.cpy.desktop"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -39,6 +57,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                enable = true
             }

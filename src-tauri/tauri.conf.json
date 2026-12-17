@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "cpy",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "app.cpy.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",

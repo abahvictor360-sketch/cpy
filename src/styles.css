@@ -238,3 +238,7 @@ h3 { display: flex; align-items: center; gap: 6px; margin: 16px 0 6px 12px; font
 .section-head { display: flex; align-items: baseline; justify-content: space-between; padding-right: 12px; }
 .section-head .link-btn { font-size: 12.5px; margin: 0 0 6px; }
 .update-bar { margin: 8px 0 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* Phone web views do not blur reliably; a solid header keeps scrolled content from showing under the status bar. */
+[data-platform="android"] .top, [data-platform="ios"] .top { background: var(--bg); backdrop-filter: none; -webkit-backdrop-filter: none; }
+/* Long-press on a phone must not select button labels. */
+button, .btn, .switch { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

@@ -366,6 +366,7 @@ pub fn run() {
             }
             #[cfg(mobile)]
             {
+                mobile::start_events(state.clone());
                 mobile::spawn_writer(state, clip_rx);
                 mobile::start_service(app.handle());
             }

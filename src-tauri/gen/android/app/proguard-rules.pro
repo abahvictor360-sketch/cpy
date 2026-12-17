@@ -19,3 +19,13 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Tauri plugins are found and called by name at run time; keep them whole,
+# or release builds fail with "plugin not found" or missing methods.
+-keep class app.tauri.** { *; }
+-keep class app.cpy.desktop.** { *; }
+-keep class com.plugin.** { *; }
+# Barcode scanner (camera + ML Kit).
+-keep class androidx.camera.** { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode** { *; }
+-dontwarn com.google.mlkit.**

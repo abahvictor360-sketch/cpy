@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import QRCode from "qrcode";
-import { checkUpdate, invoke, listen, onFileDrop, onNativeEvent, pickFolder, scanQr, type UpdateInfo } from "./api";
+import { checkUpdate, invoke, listen, listenTo, onFileDrop, pickFolder, scanQr, type UpdateInfo } from "./api";
 import { ArrowDownIcon, ArrowUpIcon, CheckIcon, ClipboardIcon, CloudIcon, FileIcon, FolderIcon, ImageIcon, KeyIcon, LaptopIcon, QrIcon, RadarIcon } from "./icons";
 
 type Device = { id: string; name: string; online: boolean };
@@ -111,6 +111,9 @@ export default function App() {
 
   // ---------- phone ----------
   const isPhone = state?.platform === "android" || state?.platform === "ios";
+  useEffect(() => {
+    if (state?.platform) document.documentElement.dataset.platform = state.platform;
+  }, [state?.platform]);
 
   const sendClipboard = async (force: boolean, tile = false) => {
     try {
@@ -168,26 +171,20 @@ export default function App() {
       }
       await pairFromQr(id, code, q.get("name") ?? undefined);
     } catch (err) {
-      setNotice({ kind: "err", text: String(err).replace(/^Error: /, "") });
+      const msg =
+        typeof err === "string" ? err : (err as { message?: string })?.message ?? JSON.stringify(err);
+      if (/cancel/i.test(msg)) return;
+      setNotice({ kind: "err", text: `Could not scan: ${msg.replace(/^Error: /, "")}` });
     }
   };
 
-  const takeShared = async () => {
-    try {
-      const r = await invoke<{ sent: number; pair_id?: string; pair_code?: string; pair_name?: string }>("take_shared");
-      if (r.pair_id && r.pair_code) return pairFromQr(r.pair_id, r.pair_code, r.pair_name);
-      if (r.sent > 0) setNotice({ kind: "ok", text: r.sent === 1 ? "Sending to your devices" : `Sending ${r.sent} items to your devices` });
-    } catch (err) {
-      setNotice({ kind: "err", text: String(err) });
-    }
-  };
-
+  // The native side tells Rust about shares and focus; Rust reports back here.
   useEffect(() => {
     if (!isPhone) return;
-    const a = onNativeEvent("focus", (p) => sendClipboard(false, !!p.tile));
-    const b = onNativeEvent("shared", () => takeShared());
-    // Listen first, then pick up anything shared before the UI loaded.
-    Promise.all([a, b]).then(() => takeShared());
+    const a = listenTo<{ kind: "ok" | "err"; text: string }>("phone-notice", (n) => setNotice(n));
+    const b = listenTo<{ pair_id?: string; pair_code?: string; pair_name?: string }>("phone-pair", (p) => {
+      if (p.pair_id && p.pair_code) pairFromQr(p.pair_id, p.pair_code, p.pair_name);
+    });
     return () => {
       a.then((f) => f());
       b.then((f) => f());

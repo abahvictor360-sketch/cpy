@@ -14,13 +14,17 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
-use tauri::{Manager, Wry};
+use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{Emitter, Manager, Wry};
 
 pub struct Native(PluginHandle<Wry>);
 
 /// Fingerprint of the clipboard we last sent or wrote, so it is never sent twice
 /// or echoed back.
 static LAST: Mutex<Option<u64>> = Mutex::new(None);
+/// Fingerprint of the last item received from another device. Never sent back,
+/// even when the user presses Send: the sender already has it.
+static RECEIVED: Mutex<Option<u64>> = Mutex::new(None);
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("cpy")
@@ -90,6 +94,7 @@ pub fn spawn_writer(state: Arc<AppState>, rx: Receiver<ClipWrite>) {
                 ClipWrite::Files(ps) => (json!({"kind":"files","paths":ps}), None),
             };
             *LAST.lock().unwrap() = fp;
+            *RECEIVED.lock().unwrap() = fp;
             if let Err(e) = native(&state).0.run_mobile_plugin::<serde_json::Value>("writeClip", args) {
                 eprintln!("cpy: could not write clipboard: {e}");
             }
@@ -150,7 +155,7 @@ pub fn check_clipboard(state: &Arc<AppState>, force: bool) -> Result<String, Str
     };
     {
         let mut last = LAST.lock().unwrap();
-        if !force && *last == Some(fp) {
+        if (!force && *last == Some(fp)) || *RECEIVED.lock().unwrap() == Some(fp) {
             return Ok("same".into());
         }
         *last = Some(fp);
@@ -170,7 +175,7 @@ struct Shared {
     link: String,
 }
 
-#[derive(serde::Serialize, Default)]
+#[derive(serde::Serialize, Clone, Default)]
 pub struct SharedResult {
     pub sent: usize,
     /// From a pairing QR: the device to pair with and its code.
@@ -244,4 +249,63 @@ pub fn toast(state: &AppState, text: &str) {
 /// Return to the app the user was in (after a quick-tile send).
 pub fn move_to_back(state: &AppState) {
     let _ = native(state).0.run_mobile_plugin::<serde_json::Value>("moveToBack", json!({}));
+}
+
+/// Native events come straight to Rust: "focus" (cpy came to the front; maybe from the
+/// quick tile) and "shared" (another app shared something to cpy, or a pairing link).
+pub fn start_events(state: Arc<AppState>) {
+    let st = state.clone();
+    let ch = Channel::<serde_json::Value>::new(move |body| {
+        let v: serde_json::Value = match body {
+            InvokeResponseBody::Json(s) => serde_json::from_str(&s).unwrap_or_default(),
+            InvokeResponseBody::Raw(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        };
+        let st = st.clone();
+        // Never block the caller (it may be the Android main thread).
+        std::thread::spawn(move || handle_event(&st, v));
+        Ok(())
+    });
+    if let Err(e) = call::<serde_json::Value>(&state.app, "setEventHandler", json!({ "handler": ch })) {
+        eprintln!("cpy: native events unavailable: {e}");
+    }
+    // Anything shared before we were listening.
+    let st = state.clone();
+    std::thread::spawn(move || handle_event(&st, json!({"event": "shared"})));
+}
+
+fn notice(state: &AppState, kind: &str, text: &str) {
+    let _ = state.app.emit("phone-notice", json!({"kind": kind, "text": text}));
+}
+
+fn handle_event(state: &Arc<AppState>, v: serde_json::Value) {
+    match v["event"].as_str() {
+        Some("focus") => {
+            let tile = v["tile"].as_bool().unwrap_or(false);
+            let r = check_clipboard(state, tile);
+            if tile {
+                let msg = match r.as_deref() {
+                    Ok("sent") | Ok("same") => "Clipboard sent".to_string(),
+                    Ok("no_peers") => "Pair a device first".to_string(),
+                    Ok("paused") => "Sync is paused".to_string(),
+                    Ok(_) => "Nothing to send".to_string(),
+                    Err(e) => format!("Could not send: {e}"),
+                };
+                toast(state, &msg);
+                move_to_back(state);
+            }
+        }
+        Some("shared") => match take_shared(state) {
+            Ok(r) if r.pair_id.is_some() => {
+                let _ = state.app.emit("phone-pair", &r);
+            }
+            Ok(r) if r.sent > 0 => notice(
+                state,
+                "ok",
+                &if r.sent == 1 { "Sending to your devices".to_string() } else { format!("Sending {} items to your devices", r.sent) },
+            ),
+            Ok(_) => {}
+            Err(e) => notice(state, "err", &e),
+        },
+        _ => {}
+    }
 }

@@ -4,11 +4,13 @@ Shared clipboard between your devices. Copy on one, paste on the other.
 
 Website: https://cpy-app.vercel.app · Download: https://cpy-app.vercel.app/download
 
-Version 0.2: text, images and files between desktops on the same network.
+Version 0.3: text, images and files between Windows PCs and Android phones.
 
 - Copies up to 100 MB sync automatically. Bigger items show **Send now** in Recent, or drag files onto the window (up to 64 GB).
 - Different networks: set a relay under **Different networks** (see [relay/README.md](relay/README.md)). Devices try the local network first, then the relay. Items up to 10 MB wait on the relay for an offline device for 24 hours, sealed so only that device can open them.
 - Received files are saved in Downloads\\cpy, or a folder you choose under "Received files", and put on the clipboard.
+- Android: pair by scanning the code from **Show code** on your computer. Android only lets apps read the clipboard while they are open, so send with **Share to cpy**, the **Send clipboard** button, or the **Send clipboard** quick tile. Received photos and videos go to the gallery (cpy album), other files to Download/cpy.
+- Windows: closing the window keeps cpy in the tray. **Open at login** starts it hidden. Recent is kept across restarts. New versions install from the in-app **Update and restart** bar.
 See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## How it works
@@ -59,6 +61,16 @@ npm run tauri build
 ```
 
 Installers are written to `src-tauri/target/release/bundle/`.
+
+Release builds are signed for auto-update. Set `TAURI_SIGNING_PRIVATE_KEY` to the updater key (kept outside the repo, never commit it) before `tauri build`, then upload the installer, its `.sig` and `latest.json` to the GitHub release.
+
+Android (needs Android Studio, JDK 17, the NDK and the Rust Android targets):
+
+```powershell
+npx tauri android build --apk --target aarch64 armv7 x86_64
+```
+
+The release APK is signed with the key named in `CPY_ANDROID_SIGNING` (a properties file, default `~/.tauri/cpy-android.properties`). Keep that key safe: Android only installs updates signed with the same key.
 
 ## Notes
 

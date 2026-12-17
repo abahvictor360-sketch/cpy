@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
@@ -34,6 +35,11 @@ class WriteClipArgs {
     var kind: String = "text"
     var text: String? = null
     var paths: Array<String> = arrayOf()
+}
+
+@InvokeArg
+class HandlerArgs {
+    lateinit var handler: Channel
 }
 
 @InvokeArg
@@ -54,6 +60,20 @@ class CpyPlugin(private val activity: Activity) : Plugin(activity) {
     private var sharedLink = ""
     private var copying = 0
     private var tilePending = false
+    /** Rust's event handler (focus, shared). */
+    private var events: Channel? = null
+
+    private fun emit(event: String, data: JSObject = JSObject()) {
+        data.put("event", event)
+        events?.send(data)
+    }
+
+    @Command
+    fun setEventHandler(invoke: Invoke) {
+        events = invoke.parseArgs(HandlerArgs::class.java).handler
+        invoke.resolve(JSObject())
+    }
+
     /** Files already saved to shared storage this session, so "copy again" reuses them. */
     private val published = HashMap<String, Uri>()
 
@@ -66,7 +86,7 @@ class CpyPlugin(private val activity: Activity) : Plugin(activity) {
                     // Android only lets the app read the clipboard once it has focus.
                     val ev = JSObject()
                     ev.put("tile", tile)
-                    trigger("focus", ev)
+                    emit("focus", ev)
                 }
             }
         }
@@ -88,7 +108,7 @@ class CpyPlugin(private val activity: Activity) : Plugin(activity) {
                 val link = intent.dataString ?: return
                 if (link.startsWith("cpy://")) {
                     synchronized(lock) { sharedLink = link }
-                    trigger("shared", JSObject())
+                    emit("shared")
                 }
             }
             Intent.ACTION_SEND -> {
@@ -97,7 +117,7 @@ class CpyPlugin(private val activity: Activity) : Plugin(activity) {
                 if (stream != null) copyShared(listOf(stream))
                 else if (!text.isNullOrBlank()) {
                     synchronized(lock) { sharedText = text }
-                    trigger("shared", JSObject())
+                    emit("shared")
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
@@ -138,7 +158,7 @@ class CpyPlugin(private val activity: Activity) : Plugin(activity) {
                 sharedPaths.addAll(out)
                 copying--
             }
-            trigger("shared", JSObject())
+            emit("shared")
         }.start()
     }
 

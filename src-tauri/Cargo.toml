@@ -1,6 +1,6 @@
 [package]
 name = "cpy"
-version = "0.2.0"
+version = "0.3.0"
 description = "Shared clipboard between your devices"
 edition = "2021"
 
