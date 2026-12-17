@@ -37,7 +37,8 @@ android {
     namespace = "app.cpy.desktop"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.cpy.desktop"
+        // Play Store package name; Kotlin classes keep the app.cpy.desktop namespace.
+        applicationId = "app.cpy.android"
         minSdk = 29
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

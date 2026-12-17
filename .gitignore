@@ -5,3 +5,4 @@ src-tauri/gen/schemas/
 *.log
 .env
 relay/target
+store/play/*.aab

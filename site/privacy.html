@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy policy · cpy</title>
+  <meta name="description" content="How cpy handles your clipboard, files and device data." />
+  <meta name="theme-color" content="#e2f6f2" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg" aria-hidden="true"></div>
+
+  <div class="wrap">
+    <nav class="nav" aria-label="Main">
+      <a class="logo" href="/"><span class="mark" aria-hidden="true"></span>cpy</a>
+      <ul>
+        <li><a href="/#features">Features</a></li>
+        <li><a href="/#how">How it works</a></li>
+        <li><a href="/#faq">FAQ</a></li>
+      </ul>
+      <a class="btn btn-light btn-sm" href="https://github.com/abahvictor360-sketch/cpy">GitHub</a>
+    </nav>
+  </div>
+
+  <main class="wrap legal">
+    <h1>Privacy policy</h1>
+    <p class="muted">Last updated 17 December 2026. Applies to the cpy apps for Windows and Android and to this website.</p>
+
+    <h2>In short</h2>
+    <p>cpy copies your clipboard between your own devices. There are no accounts, no ads, no analytics and no tracking. What you copy goes from one of your devices to another, encrypted end to end. We never see it.</p>
+
+    <h2>What cpy sends, and where</h2>
+    <ul>
+      <li><strong>Clipboard items and files</strong> (text, images, videos, other files) are sent only to devices you paired with this one. They are encrypted on the sending device and can only be opened by the receiving device.</li>
+      <li>On the same Wi-Fi, devices talk to each other directly. Nothing leaves your network.</li>
+      <li>If you set up a <strong>relay server</strong> under "Different networks", encrypted items pass through that server so devices on different networks can reach each other. Items up to 10 MB may wait there, still encrypted, for up to 24 hours until the other device comes online. The relay cannot read them. You choose the relay; cpy does not run one for you.</li>
+      <li>To find each other on Wi-Fi, devices announce their device name and a random device ID on the local network.</li>
+    </ul>
+
+    <h2>What stays on your device</h2>
+    <ul>
+      <li>A device key that proves your devices are yours. It never leaves the device.</li>
+      <li>The list of paired devices and your settings.</li>
+      <li>Recent items, until you press Clear or uninstall cpy.</li>
+      <li>Files you receive. On Android, photos and videos go to your gallery (cpy album) and other files to Download/cpy. On Windows, to Downloads\cpy or a folder you choose.</li>
+    </ul>
+
+    <h2>Permissions on Android</h2>
+    <ul>
+      <li><strong>Camera</strong>: only to scan the pairing code shown on your other device. Camera images are read on the phone and are never saved or sent.</li>
+      <li><strong>Notifications</strong>: to show that cpy is running and to tell you when something arrives.</li>
+      <li><strong>Network and Wi-Fi state</strong>: to find your devices on the local network and to send items to them.</li>
+      <li><strong>Clipboard</strong>: cpy reads the clipboard only while it is open, or when you press Send clipboard, share to cpy, or tap the cpy quick tile.</li>
+    </ul>
+
+    <h2>Updates and this website</h2>
+    <p>The Windows app checks GitHub for new versions, and downloads come from GitHub. Like any web service, GitHub and our web host (Vercel) receive your IP address when you connect. This website has no cookies and no analytics.</p>
+
+    <h2>Sharing and selling</h2>
+    <p>We do not collect your data, so we do not share or sell it.</p>
+
+    <h2>Deleting your data</h2>
+    <p>Press <strong>Clear</strong> under Recent to delete history, <strong>Unpair</strong> to remove a device, or uninstall cpy to remove everything it stored. Received files stay where they were saved until you delete them.</p>
+
+    <h2>Children</h2>
+    <p>cpy is a general tool and is not directed at children under 13.</p>
+
+    <h2>Changes and contact</h2>
+    <p>If this policy changes, the new version will be posted on this page with a new date. Questions: open an issue at <a href="https://github.com/abahvictor360-sketch/cpy/issues">github.com/abahvictor360-sketch/cpy/issues</a>.</p>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>© 2026 cpy</span>
+      <nav aria-label="Footer">
+        <a href="/">Home</a>
+        <a href="https://github.com/abahvictor360-sketch/cpy/releases">All releases</a>
+        <a href="/privacy">Privacy</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    // Highlight the visitor's platform and adjust the main button.
+    (function () {
+      var ua = navigator.userAgent;
+      var os = /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Mac/i.test(ua) ? "mac" : /Win/i.test(ua) ? "windows" : null;
+      if (!os) return;
+      var card = document.querySelector('.dl[data-os="' + os + '"]');
+      if (card) card.classList.add("current");
+      if (os !== "windows") {
+        var names = { mac: "macOS", android: "Android", ios: "iPhone" };
+        document.getElementById("dl-lead").textContent =
+          "cpy for " + names[os] + " is on the way. You can install the Windows version on your PC today.";
+        var btn = document.querySelector("#dl-primary .btn");
+        btn.lastChild.textContent = " Download for Windows";
+        document.getElementById("dl-fine").textContent = names[os] + " version coming soon. Windows 10 and 11, 64-bit available now.";
+      }
+    })();
+  </script>
+</body>
+</html>
