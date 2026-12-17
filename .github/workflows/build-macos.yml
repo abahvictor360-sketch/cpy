@@ -1,0 +1,48 @@
+# Builds cpy for macOS on GitHub's Mac machines, since it cannot be built on Windows.
+# Output: a universal (Apple silicon + Intel) .dmg, attached to the run as an artifact.
+# The app is not signed with an Apple Developer ID yet, so macOS warns on first open
+# (right-click the app, then Open).
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      # Updater artifacts need the private signing key, which is not on GitHub,
+      # so they are turned off for this build.
+      - name: Build universal app
+        run: >
+          npx tauri build --target universal-apple-darwin --bundles app,dmg
+          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Rename dmg
+        run: |
+          mkdir out
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg out/cpy-macos-universal.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpy-macos
+          path: out/cpy-macos-universal.dmg
